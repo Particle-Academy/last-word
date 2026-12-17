@@ -16,7 +16,8 @@ use ParticleAcademy\Conformance\Conformance;
  * last-word half of `doc-model/shared`.
  *
  * composer.lock is NOT committed, so the require-dev constraint is the only
- * thing CI resolves from. It is EXACT, and the first two tests make that a
+ * thing CI resolves from. It is a caret on one minor (patches only), the
+ * installed version is asserted exactly, and the first two tests make that a
  * checked claim rather than a setting (rule 4 of fancy-conformance's
  * runners/README.md: print AND assert the pinned version).
  *
@@ -26,7 +27,7 @@ use ParticleAcademy\Conformance\Conformance;
  * exactly that difference. The implementation accepts both decodings; the
  * object one is the one that can tell the two apart, so it is the one tested.
  */
-const LWX_PINNED_SUITE_VERSION = '0.63.0';
+const LWX_PINNED_SUITE_VERSION = '0.64.0';
 
 /** The suites this package is named an implementation of, with a vacuity floor each. */
 const LWX_SUITES = [
@@ -47,7 +48,7 @@ it('runs against the pinned fixture set, and says which', function (): void {
 it('pins the fixture set exactly in composer.json', function (): void {
     $composer = json_decode((string) file_get_contents(dirname(__DIR__, 3).'/composer.json'), true, flags: JSON_THROW_ON_ERROR);
 
-    expect($composer['require-dev']['particle-academy/fancy-conformance'] ?? null)->toBe(LWX_PINNED_SUITE_VERSION);
+    expect($composer['require-dev']['particle-academy/fancy-conformance'] ?? null)->toBe('^'.LWX_PINNED_SUITE_VERSION);
 });
 
 it('runs every exchange suite that names last-word PHP, and no other', function (): void {
