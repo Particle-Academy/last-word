@@ -578,6 +578,24 @@ Agent::reduce($edited, $ops);        // equals $old
   so `diff($d, read(toBytes($d)))` is `[]` even when the reader merges runs or
   reads a header row back bold.
 
+`reduce()` skips an op it cannot place and says nothing. To learn which ops
+were skipped and why, use `reduceWithReport()`: the same document, plus one
+entry per skipped op.
+
+```php
+$result = Agent::reduceWithReport($doc, $ops);
+$result['document'];   // exactly what Agent::reduce($doc, $ops) returns
+$result['skipped'];    // [['index' => 2, 'op' => 'items.replace',
+                       //   'code' => 'wrong-list-kind',
+                       //   'reason' => 'items ops edit a list whose path ends in /items or /children.']]
+```
+
+`index` is the op's position in the list (0 for a single op). The codes are a
+closed list, `DocReducer::SKIP_CODES`: `unknown-op`, `invalid-doc`,
+`invalid-key`, `invalid-path`, `wrong-list-kind`, `path-unresolved`,
+`not-a-list`, `missing-value`, `invalid-index` and `index-out-of-range`. The
+Node and Python packages report the same codes and messages.
+
 The document model has no ids, so an op names the list it edits by JSON Pointer
 and the item by index: `{"op": "blocks.replace", "path": "/blocks/4/rows/1/cells/0/blocks", "index": 0, "block": {…}}`.
 The kinds are `blocks`, `items`, `rows` and `cells`, each with `insert`,

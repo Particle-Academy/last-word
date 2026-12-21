@@ -9,7 +9,7 @@ declare(strict_types=1);
  * fails a build instead of telling a model one thing in PHP and another in
  * Node. Edit all three copies, then all three constants.
  */
-const AGENT_GUIDE_SHA256 = '500a257372d131951ad990aadf0269a30c7823cb6264098db69948d499e49304';
+const AGENT_GUIDE_SHA256 = '7958b1d16f25e06fb39ce94fd274ad87a9a07c45fa5f262c18cc7f0049b3ae6f';
 
 it('returns the guide, and it is the shared one', function () {
     $guide = LastWord\Agent::guide();

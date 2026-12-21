@@ -818,6 +818,28 @@ final class Agent
     }
 
     /**
+     * {@see reduce()}, plus each op it skipped and why: `{document, skipped}`,
+     * where each entry of `skipped` is `{index, op, code, reason}`: the op's
+     * position in the list (0 for a single op), its name (null when it is not
+     * a string), a stable code and a message. `document` is exactly what
+     * reduce() returns: the report comes from the same decision that skips the
+     * op. Codes, from {@see DocReducer::SKIP_CODES}: `unknown-op`,
+     * `invalid-doc`, `invalid-key`, `invalid-path`, `wrong-list-kind`,
+     * `path-unresolved`, `not-a-list`, `missing-value`, `invalid-index`,
+     * `index-out-of-range`.
+     *
+     * @param  array<string, mixed>  $doc
+     * @param  array<string, mixed>|list<array<string, mixed>>  $opOrOps
+     * @return array{document: array<string, mixed>, skipped: list<array{index: int, op: ?string, code: string, reason: string}>}
+     */
+    public static function reduceWithReport(array $doc, array $opOrOps): array
+    {
+        $ops = $opOrOps === [] || array_is_list($opOrOps) ? $opOrOps : [$opOrOps];
+
+        return DocReducer::applyAllWithReport($doc, $ops);
+    }
+
+    /**
      * JSON Schema for one document op.
      *
      * @return array<string, mixed>

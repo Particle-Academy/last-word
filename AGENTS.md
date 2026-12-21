@@ -42,6 +42,7 @@ Static façade `LastWord\Agent`, mirrored exactly in the Node package:
 | `Agent::describe($doc)` | plain-text summary (title, block counts, word count) |
 | `Agent::jsonSchema()` | JSON Schema for LLM tool registration |
 | `Agent::diff($a, $b)` / `Agent::reduce($doc, $ops)` | versions as ops: `reduce($a, diff($a, $b))` equals `$b` |
+| `Agent::reduceWithReport($doc, $ops)` | `{document, skipped}`: reduce()'s document plus each skipped op as `{index, op, code, reason}` |
 | `Agent::opSchema()` / `Agent::equivalent($a, $b)` | JSON Schema for one op; whether two documents write the same file |
 | `Agent::catalog($input)` / `Agent::extract($input, $selector)` | an index of a document; part of it as portable content |
 | `Agent::fromPortable($content)` / `Agent::toPortable($doc, $selector)` / `Agent::validateContent($content)` | portable content in and out |
