@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-22
+
 ### Added
 
 - **`Agent::reduceWithReport($doc, $ops)` says which ops `reduce()` skipped, and why** (last-word#14). `reduce()` skips an op it cannot place (an `items.replace` at `/blocks`, a value under `block` where `item` is expected, an index past the end, an unknown `op`) and returns the document unchanged without a word. `reduceWithReport()` returns `{document, skipped}`: `document` is exactly what `reduce()` returns, and each skipped op is `{index, op, code, reason}`, its position in the list, its name (null when not a string), a stable code and a message. Codes, a closed list in `DocReducer::SKIP_CODES`: `unknown-op`, `invalid-doc`, `invalid-key`, `invalid-path`, `wrong-list-kind`, `path-unresolved`, `not-a-list`, `missing-value`, `invalid-index`, `index-out-of-range`. The report comes from the same decision that skips the op, not a second validation pass, so the two cannot disagree. `DocReducer::applyAllWithReport()` is the same at the reducer level. `reduce()` is unchanged. The Node and Python packages carry the same codes and messages. **Consumer action:** none.
