@@ -196,10 +196,11 @@ final class Revisions
     {
         $name = mb_scrub($name, 'UTF-8');
         $name = (string) preg_replace(self::NAME_REFUSED, '', $name);
-        $name = (string) preg_replace('/^[' . self::EDGE_SPACE . ']+|[' . self::EDGE_SPACE . ']+$/u', '', $name);
-        if (mb_strlen($name, 'UTF-8') > self::MAX_AUTHOR) {
-            $name = (string) preg_replace('/[' . self::EDGE_SPACE . ']+$/u', '', mb_substr($name, 0, self::MAX_AUTHOR, 'UTF-8'));
-        }
+        // The leading space, the cut, then the trailing space: matching a trailing run in
+        // a name of any length tries every space in it as the start.
+        $name = (string) preg_replace('/^[' . self::EDGE_SPACE . ']++/u', '', $name);
+        $name = mb_substr($name, 0, self::MAX_AUTHOR, 'UTF-8');
+        $name = (string) preg_replace('/[' . self::EDGE_SPACE . ']+$/u', '', $name);
 
         return $name;
     }

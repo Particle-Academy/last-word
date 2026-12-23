@@ -38,7 +38,7 @@ final class ChartReader
      */
     public static function read(string $xml): ?array
     {
-        $dom = PartXml::dom($xml);
+        $dom = PartXml::textDom($xml);
         if ($dom === null || $dom->documentElement === null) {
             return null;
         }

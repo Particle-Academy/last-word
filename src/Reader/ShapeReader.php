@@ -261,7 +261,7 @@ final class ShapeReader
             $weight = self::length($el->getAttribute('strokeweight'));
             if ($weight !== null && $weight > 0) {
                 $weight = self::round(min($weight, Shapes::MAX_OUTLINE_WIDTH));
-                if ($weight != Shapes::DEFAULT_OUTLINE_WIDTH) {
+                if ($weight != Shapes::DEFAULT_OUTLINE_WIDTH && $weight > 0) {
                     $outline['width'] = $weight;
                 }
             }
@@ -636,7 +636,7 @@ final class ShapeReader
     /** A CSS or VML length in points; a bare number is px, as VML takes it. Null when it is not one. */
     private static function length(string $value): ?float
     {
-        if (preg_match('/^\s*(-?\d{1,9}(?:\.\d{1,6})?)\s*(pt|in|px|cm|mm|pc|emu)?\s*$/iD', $value, $m) !== 1) {
+        if (preg_match('/^\s*+(-?\d{1,9}(?:\.\d{1,6})?)\s*+(pt|in|px|cm|mm|pc|emu)?\s*+$/iD', $value, $m) !== 1) {
             return null;
         }
         $n = (float) $m[1];

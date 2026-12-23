@@ -408,11 +408,11 @@ final class Agent
     private static function withoutDanglingLinks(array $doc): array
     {
         $names = [];
-        foreach (RunWalk::all($doc) as ['run' => $run, 'where' => $where]) {
+        RunWalk::each($doc, static function (array $run, string $path, string $where) use (&$names): void {
             if ($where === 'body' && Schema::isBookmarkName($run['bookmark'] ?? null)) {
                 $names[strtolower($run['bookmark'])] ??= $run['bookmark'];
             }
-        }
+        });
         $dropped = [];
         $doc = RunWalk::map($doc, static function (array $run, string $path, string $where) use ($names, &$dropped): array {
             $link = $run['link'] ?? null;

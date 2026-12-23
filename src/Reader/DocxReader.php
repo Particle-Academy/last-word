@@ -166,6 +166,23 @@ final class DocxReader
     /** A band part once read, by part and model key: a part several sections share is read, and reported, once. */
     private array $bandCache = [];
 
+    /** The band part each model key last showed: key => part. */
+    private array $bandShown = [];
+
+    /**
+     * How much a document may repeat, in bytes of what is repeated. The model holds
+     * a whole copy of a header each time a section changes to it, of a footnote at
+     * each mark that refers to it, and of a chart at each drawing that shows it, so
+     * a file of a few KB could ask for gigabytes. The first copy is always free.
+     */
+    private const MAX_REPEATED = 20_000_000;
+
+    /** Bytes repeated so far, against {@see MAX_REPEATED}. */
+    private int $repeated = 0;
+
+    /** @var array<string, string> image part => its data URL: a picture shown often is one string */
+    private array $imageUrls = [];
+
     /** docProps/core.xml contents, when the archive has one. */
     private ?string $coreXml = null;
 
@@ -316,6 +333,11 @@ final class DocxReader
         $this->sectionColumns = 1;
         $this->sectionTargets = [];
         $this->bandCache = [];
+        $this->bandShown = [];
+        $this->repeated = 0;
+        $this->imageUrls = [];
+        $this->footnoteWeight = [];
+        $this->chartsRead = [];
         $this->revArrival = null;
         $this->revDeparture = null;
         $this->runFormat = null;
@@ -327,8 +349,11 @@ final class DocxReader
         $this->shapeCount = 0;
         $this->mcDepth = 0;
         $this->boxSpill = [];
+        $this->openNote = null;
+        $this->inNestedNote = false;
+        $this->nestedNotes = [];
 
-        $dom = PartXml::dom($documentXml);
+        $dom = PartXml::textDom($documentXml);
         if ($dom === null) {
             throw new RuntimeException('Could not parse word/document.xml.');
         }
@@ -1085,18 +1110,38 @@ final class DocxReader
     }
 
     /**
-     * {@see parseBandPart()}, once per part and key.
+     * {@see parseBandPart()}, once per part and key. A change back to a part already
+     * shown is a copy of it: past {@see MAX_REPEATED} the page keeps the band it has
+     * (a first page, which inherits none, has none), and that is reported.
      *
      * @return array<string, mixed>|null
      */
     private function bandPartOnce(string $name, string $key): ?array
     {
         $at = $name . '|' . $key;
+        $inherits = $key !== 'firstHeader' && $key !== 'firstFooter';
         if (!array_key_exists($at, $this->bandCache)) {
             $this->bandCache[$at] = $this->parseBandPart($name, $key);
+        } elseif ($this->bandCache[$at] !== null && !($inherits && ($this->bandShown[$key] ?? null) === $name)
+            && !$this->repeats(strlen($this->bandParts[$name]))) {
+            $this->noteShapeAt('/page/' . $key, 'layout-not-preserved');
+
+            return $inherits && isset($this->bandShown[$key]) ? $this->bandCache[$this->bandShown[$key] . '|' . $key] : null;
         }
+        $this->bandShown[$key] = $name;
 
         return $this->bandCache[$at];
+    }
+
+    /** Whether another copy of something this many bytes long may be made; it is counted when it may. */
+    private function repeats(int $bytes): bool
+    {
+        if ($this->repeated + $bytes > self::MAX_REPEATED) {
+            return false;
+        }
+        $this->repeated += $bytes;
+
+        return true;
     }
 
     /**
@@ -1139,7 +1184,7 @@ final class DocxReader
         }
         $kind = $key;
 
-        $dom = PartXml::dom($part);
+        $dom = PartXml::textDom($part);
         if ($dom === null || $dom->documentElement === null) {
             return null;
         }
@@ -1411,7 +1456,7 @@ final class DocxReader
         if ($this->stylesXml === null) {
             return [];
         }
-        $dom = PartXml::dom($this->stylesXml);
+        $dom = PartXml::textDom($this->stylesXml);
         if ($dom === null || $dom->documentElement === null) {
             return [];
         }
@@ -1517,7 +1562,7 @@ final class DocxReader
         if (preg_match('#<(?:[A-Za-z0-9_]+:)?(?:ins|del|cell(?:Ins|Del|Merge)|move(?:From|To)|[A-Za-z]+Change)[ \t\r\n/>]#', $xml) !== 1) {
             return;
         }
-        $dom = PartXml::dom($xml);
+        $dom = PartXml::textDom($xml);
         if ($dom === null) {
             return;
         }
@@ -1573,7 +1618,7 @@ final class DocxReader
         if (preg_match('#<(?:[A-Za-z0-9_]+:)?(?:ins|del|cell(?:Ins|Del|Merge)|move(?:From|To)|[A-Za-z]+Change)[ \t\r\n/>]#', $xml) !== 1) {
             return 0;
         }
-        $dom = PartXml::dom($xml);
+        $dom = PartXml::textDom($xml);
         $n = 0;
         foreach ($dom !== null ? $dom->getElementsByTagName('*') : [] as $el) {
             if (str_contains((string) $el->namespaceURI, 'wordprocessingml')
@@ -1815,7 +1860,7 @@ final class DocxReader
     /** Whether a settings part turns on even/odd headers. A DOCTYPE leaves it off. */
     private function settingsEvenAndOdd(string $xml): bool
     {
-        $dom = PartXml::dom($xml);
+        $dom = PartXml::textDom($xml);
         if ($dom === null || $dom->documentElement === null) {
             return false;
         }
@@ -1850,7 +1895,7 @@ final class DocxReader
         if ($xml === null) {
             return;
         }
-        $dom = PartXml::dom($xml);
+        $dom = PartXml::textDom($xml);
         if ($dom === null || $dom->documentElement === null) {
             return;
         }
@@ -1873,7 +1918,7 @@ final class DocxReader
     /** The target of the first relationship whose type ends `/{$type}`, or null. */
     private function relTargetOfType(string $relsXml, string $type): ?string
     {
-        $dom = PartXml::dom($relsXml);
+        $dom = PartXml::textDom($relsXml);
         if ($dom === null || $dom->documentElement === null) {
             return null;
         }
@@ -1904,23 +1949,83 @@ final class DocxReader
             return null;
         }
         if (!array_key_exists($id, $this->footnoteCache)) {
-            [$rels, $this->rels] = [$this->rels, $this->footnoteRels];
-            // A footnote is its own story: the revision its mark sits in, and the
-            // body's open move ranges, are not its own.
-            $saved = [$this->revArrival, $this->revDeparture, $this->runFormat, $this->openMoves];
-            [$this->revArrival, $this->revDeparture, $this->runFormat, $this->openMoves] = [null, null, null, ['from' => [], 'to' => []]];
-            $this->inFootnote = true;
-            try {
-                $this->footnoteCache[$id] = $this->withoutRefusedInFootnote($this->parseBlockContainer($this->footnoteNodes[$id]));
-            } finally {
-                $this->rels = $rels;
-                $this->inFootnote = false;
-                [$this->revArrival, $this->revDeparture, $this->runFormat, $this->openMoves] = $saved;
+            $this->footnoteCache[$id] = $this->readFootnote($id);
+        } elseif ($this->footnoteCache[$id] !== []) {
+            // Every mark holds a copy of the footnote; one too many has none.
+            $node = $this->footnoteNodes[$id];
+            $this->footnoteWeight[$id] ??= strlen((string) $node->ownerDocument?->saveXML($node));
+            if (!$this->repeats($this->footnoteWeight[$id])) {
+                $this->noteShape('structure-not-recovered');
+
+                return null;
             }
         }
         $blocks = $this->footnoteCache[$id];
 
         return $blocks === [] ? null : ['text' => '', 'footnote' => ['blocks' => $blocks]];
+    }
+
+    /** @var array<string, int> footnote id => its length as XML, for {@see repeats()} */
+    private array $footnoteWeight = [];
+
+    /** @var array<string, array<string, mixed>|null> chart part => what it reads as */
+    private array $chartsRead = [];
+
+    /**
+     * The blocks of a footnote a text box refers to: they go after the box, which
+     * cannot hold the footnote. A box inside a footnote places another footnote's
+     * text once in the document, and nothing that one refers to in turn, so notes
+     * that refer to each other neither loop nor multiply.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function footnoteFromBox(string $id): array
+    {
+        if (!$this->inFootnote) {
+            $this->inTextBox = false;
+            try {
+                return $this->footnoteRun($id)['footnote']['blocks'] ?? [];
+            } finally {
+                $this->inTextBox = true;
+            }
+        }
+        if ($this->inNestedNote || $id === $this->openNote || !isset($this->footnoteNodes[$id]) || isset($this->nestedNotes[$id])) {
+            return [];
+        }
+        $this->nestedNotes[$id] = true;
+        $this->inNestedNote = true;
+        try {
+            return $this->readFootnote($id);
+        } finally {
+            $this->inNestedNote = false;
+        }
+    }
+
+    /** The footnote being read, by id. */
+    private ?string $openNote = null;
+
+    /** Reading a footnote that a text box in another footnote refers to. */
+    private bool $inNestedNote = false;
+
+    /** @var array<string, true> footnotes already placed for a text box in another footnote */
+    private array $nestedNotes = [];
+
+    /**
+     * A footnote's blocks: a story of its own. The revision its mark sits in, the
+     * body's open move ranges and the text box around the mark are not its own.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function readFootnote(string $id): array
+    {
+        $saved = [$this->rels, $this->revArrival, $this->revDeparture, $this->runFormat, $this->openMoves, $this->inFootnote, $this->inTextBox, $this->boxSpill, $this->openNote];
+        [$this->rels, $this->revArrival, $this->revDeparture, $this->runFormat, $this->openMoves, $this->inFootnote, $this->inTextBox, $this->boxSpill, $this->openNote]
+            = [$this->footnoteRels, null, null, null, ['from' => [], 'to' => []], true, false, [], $id];
+        try {
+            return $this->withoutRefusedInFootnote($this->parseBlockContainer($this->footnoteNodes[$id]));
+        } finally {
+            [$this->rels, $this->revArrival, $this->revDeparture, $this->runFormat, $this->openMoves, $this->inFootnote, $this->inTextBox, $this->boxSpill, $this->openNote] = $saved;
+        }
     }
 
     /**
@@ -1973,7 +2078,7 @@ final class DocxReader
             return null;
         }
 
-        $dom = PartXml::dom($this->coreXml);
+        $dom = PartXml::textDom($this->coreXml);
         if ($dom === null || $dom->documentElement === null) {
             return null;
         }
@@ -1991,7 +2096,7 @@ final class DocxReader
      */
     private function parseRels(string $xml): array
     {
-        $dom = PartXml::dom($xml);
+        $dom = PartXml::textDom($xml);
         if ($dom === null || $dom->documentElement === null) {
             return [];
         }
@@ -2020,7 +2125,7 @@ final class DocxReader
      */
     private function parseNumbering(string $xml): array
     {
-        $dom = PartXml::dom($xml);
+        $dom = PartXml::textDom($xml);
         if ($dom === null || $dom->documentElement === null) {
             return [];
         }
@@ -2760,21 +2865,33 @@ final class DocxReader
     private function readShape(array $shape, ?DOMElement $content, array $notes): array
     {
         $holds = !$this->inTextBox && !$this->inFootnote && $this->shapeCount < Shapes::MAX_SHAPES;
+        // What this box spills is its own, kept apart from what the box around it has.
+        [$outer, $this->boxSpill] = [$this->boxSpill, []];
         $blocks = $content !== null ? $this->readTextBox($content, $shape) : [];
+        [$spill, $this->boxSpill] = [$this->boxSpill, $outer];
         if (!$holds) {
             $this->noteShape('shape');
+            if ($this->inTextBox) {
+                array_push($this->boxSpill, ...$spill); // follows the outer box
 
-            return $blocks; // the outer box's own read flattens anything it spilled
+                return $blocks;
+            }
+
+            return [...$blocks, ...$spill];
         }
         $this->shapeCount++;
         foreach (array_unique($notes) as $kind) {
             $this->noteShape($kind);
         }
-        [$spill, $this->boxSpill] = [$this->boxSpill, []];
         if ($content !== null) {
             if (in_array($shape['geometry'] ?? 'rect', Shapes::LINES, true)) {
                 unset($shape['geometry']); // a line holds no text: a box that does
                 $this->noteShape('format-approximated');
+            }
+            if ($shape['widthPx'] == 0 || $shape['heightPx'] == 0) {
+                // Only a line may be 0 across, and this is no longer one.
+                [$shape['widthPx'], $shape['heightPx']] = [$shape['widthPx'] ?: 1, $shape['heightPx'] ?: 1];
+                $this->noteShape('layout-not-preserved');
             }
             [$kept, $over] = Shapes::fit($blocks);
             if ($over !== []) {
@@ -2832,7 +2949,7 @@ final class DocxReader
 
     private static function tocLevels(string $instr): int
     {
-        if (preg_match('/\\\\o\s*"?\s*\d\s*-\s*(\d)/', $instr, $m) === 1) {
+        if (preg_match('/\\\\o\s*+(?:"\s*+)?\d\s*+-\s*+(\d)/', $instr, $m) === 1) {
             return max(1, min(Schema::MAX_HEADING_LEVEL, (int) $m[1]));
         }
 
@@ -3585,15 +3702,10 @@ final class DocxReader
                 case 'footnoteReference':
                     if ($this->inTextBox) {
                         // A text box holds no footnote: its text goes after the box.
-                        $this->inTextBox = false;
-                        try {
-                            $note = $this->footnoteRun((string) $this->wAttr($node, 'id'));
-                        } finally {
-                            $this->inTextBox = true;
-                        }
+                        $blocks = $this->footnoteFromBox((string) $this->wAttr($node, 'id'));
                         $this->commentRun = $r;
-                        if ($note !== null) {
-                            array_push($this->boxSpill, ...$note['footnote']['blocks']);
+                        if ($blocks !== []) {
+                            array_push($this->boxSpill, ...$blocks);
                             $this->noteShape('nested-block');
                         }
 
@@ -4220,31 +4332,19 @@ final class DocxReader
         }
 
         // Pass 2: fold each run of continuations back into the cell that
-        // started it.
-        foreach ($laid as $r => $line) {
-            foreach ($line as $i => $slot) {
-                if ($slot['vMerge'] !== 'restart' || $slot['cell'] === null) {
-                    continue;
-                }
-                $covered = 1;
-                for ($below = $r + 1; $below < count($laid); $below++) {
-                    $found = false;
-                    foreach ($laid[$below] as $candidate) {
-                        if ($candidate['col'] === $slot['col'] && $candidate['vMerge'] === 'continue') {
-                            $found = true;
-
-                            break;
-                        }
-                    }
-                    if (!$found) {
-                        break;
-                    }
-                    $covered++;
-                }
-                if ($covered > 1) {
-                    $laid[$r][$i]['cell']['rowSpan'] = $covered;
+        // started it. Bottom up, so each cell is looked at once: `$run` is how many
+        // continuations follow each other in a column, from the row below down.
+        $run = [];
+        for ($r = count($laid) - 1; $r >= 0; $r--) {
+            $here = [];
+            foreach ($laid[$r] as $i => $slot) {
+                if ($slot['vMerge'] === 'continue') {
+                    $here[$slot['col']] = 1 + ($run[$slot['col']] ?? 0);
+                } elseif ($slot['vMerge'] === 'restart' && $slot['cell'] !== null && isset($run[$slot['col']])) {
+                    $laid[$r][$i]['cell']['rowSpan'] = 1 + $run[$slot['col']];
                 }
             }
+            $run = $here;
         }
 
         $rows = [];
@@ -4348,7 +4448,7 @@ final class DocxReader
             $this->bandMediaBytes += strlen($bytes);
         }
 
-        $image = ['type' => 'image', 'src' => "data:{$mime};base64," . base64_encode($bytes)];
+        $image = ['type' => 'image', 'src' => $this->imageUrls[$target] ??= "data:{$mime};base64," . base64_encode($bytes)];
 
         $extent = $this->firstDescendantByName($drawing, 'extent');
         if ($extent !== null) {
@@ -4395,8 +4495,17 @@ final class DocxReader
             $target = substr($target, strlen('word/'));
         }
         $xml = $this->chartParts[$target] ?? null;
-        $read = is_string($xml) ? ChartReader::read($xml) : null;
+        if (!is_string($xml)) {
+            return null;
+        }
+        $again = array_key_exists($target, $this->chartsRead);
+        $read = $this->chartsRead[$target] ??= ChartReader::read($xml);
         if ($read === null) {
+            return null;
+        }
+        if ($again && !$this->repeats(strlen($xml))) {
+            $this->noteShape('chart');
+
             return null;
         }
 

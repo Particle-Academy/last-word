@@ -154,33 +154,35 @@ final class Validator
             $errors[] = self::error('blocks', 'a document holds at most ' . Schema::MAX_TOCS . ' toc blocks');
         }
 
-        $runs = RunWalk::all($doc);
         $names = [];
         $seen = [];
-        foreach ($runs as ['run' => $run, 'path' => $path, 'where' => $where]) {
+        $links = []; // [path, link], judged once every bookmark is known
+        RunWalk::each($doc, static function (array $run, string $path, string $where) use (&$names, &$seen, &$links, &$errors): void {
+            $link = $run['link'] ?? null;
+            if (is_string($link) && str_starts_with($link, '#')) {
+                $links[] = [$path, $link];
+            }
             $name = $run['bookmark'] ?? null;
             if ($where !== 'body' || array_key_exists('footnote', $run) || !Schema::isBookmarkName($name)
                 || str_starts_with($name, Schema::BOOKMARK_RESERVED_PREFIX)) {
-                continue;
+                return;
             }
             $key = strtolower($name);
             if (isset($seen[$key])) {
                 $errors[] = self::error("{$path}.bookmark", "bookmark \"{$name}\" is already used at {$seen[$key]} (names are compared ignoring case, as Word does)");
 
-                continue;
+                return;
             }
             $seen[$key] = $path;
             $names[$key] = $name;
-        }
+        });
         if (count($seen) > Schema::MAX_BOOKMARKS) {
             $errors[] = self::error('blocks', 'a document holds at most ' . Schema::MAX_BOOKMARKS . ' bookmarks (found ' . count($seen) . ')');
         }
 
-        foreach ($runs as ['run' => $run, 'path' => $path]) {
-            $link = $run['link'] ?? null;
-            if (!is_string($link) || !str_starts_with($link, '#')) {
-                continue;
-            }
+        $known = array_slice(array_values($names), 0, 10);
+        $list = $known === [] ? 'none' : implode(', ', $known) . (count($names) > 10 ? ', ...' : '');
+        foreach ($links as [$path, $link]) {
             $target = substr($link, 1);
             if (!Schema::isBookmarkName($target)) {
                 $errors[] = self::error("{$path}.link", 'an internal link is "#" and a bookmark name: a letter, then letters, digits or _, at most 40 characters');
@@ -189,8 +191,6 @@ final class Validator
             }
             // Matched ignoring case, as Word resolves an anchor.
             if (!isset($names[strtolower($target)])) {
-                $known = array_values($names);
-                $list = $known === [] ? 'none' : implode(', ', array_slice($known, 0, 10)) . (count($known) > 10 ? ', ...' : '');
                 $errors[] = self::error("{$path}.link", "no bookmark named \"{$target}\" in the document (bookmarks: {$list}); put \"bookmark\": \"{$target}\" on the run to jump to") + ['code' => 'bookmark_unknown'];
             }
         }

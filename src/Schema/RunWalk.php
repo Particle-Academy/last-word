@@ -14,6 +14,9 @@ namespace LastWord\Schema;
  *
  * Order: the body's blocks in order (a footnote's runs where its mark is, a
  * break's bands where the break is), then the page's bands. Every depth is walked.
+ *
+ * What `$fn` leaves as it was is never written back: a header many sections show,
+ * or a footnote many marks refer to, stays one array however often it is met.
  */
 final class RunWalk
 {
@@ -34,6 +37,21 @@ final class RunWalk
         }
 
         return $doc;
+    }
+
+    /**
+     * Every run in walk order, handed to `$fn` one at a time: no list of them is made.
+     *
+     * @param  array<string, mixed>  $doc
+     * @param  callable(array<string, mixed>, string, string): void  $fn  (run, path, where)
+     */
+    public static function each(array $doc, callable $fn): void
+    {
+        self::map($doc, static function (array $run, string $path, string $where) use ($fn): array {
+            $fn($run, $path, $where);
+
+            return $run;
+        });
     }
 
     /**
@@ -63,7 +81,10 @@ final class RunWalk
         foreach (Schema::PAGE_BANDS as $kind) {
             $band = $page[$kind] ?? null;
             if (is_array($band) && is_array($band['blocks'] ?? null) && array_is_list($band['blocks'])) {
-                $page[$kind]['blocks'] = self::blocks($band['blocks'], "{$at}.{$kind}.blocks", 'band', $fn);
+                $new = self::blocks($band['blocks'], "{$at}.{$kind}.blocks", 'band', $fn);
+                if ($new !== $band['blocks']) {
+                    $page[$kind]['blocks'] = $new;
+                }
             }
         }
 
@@ -80,6 +101,7 @@ final class RunWalk
             if (!is_array($block)) {
                 continue;
             }
+            $was = $block;
             $at = "{$path}[{$i}]";
             switch ($block['type'] ?? null) {
                 case 'heading':
@@ -103,7 +125,10 @@ final class RunWalk
                     foreach (is_array($block['rows'] ?? null) ? $block['rows'] : [] as $r => $row) {
                         foreach (is_array($row) && is_array($row['cells'] ?? null) ? $row['cells'] : [] as $c => $cell) {
                             if (is_array($cell) && is_array($cell['blocks'] ?? null) && array_is_list($cell['blocks'])) {
-                                $block['rows'][$r]['cells'][$c]['blocks'] = self::blocks($cell['blocks'], "{$at}.rows[{$r}].cells[{$c}].blocks", $where, $fn);
+                                $new = self::blocks($cell['blocks'], "{$at}.rows[{$r}].cells[{$c}].blocks", $where, $fn);
+                                if ($new !== $cell['blocks']) {
+                                    $block['rows'][$r]['cells'][$c]['blocks'] = $new;
+                                }
                             }
                         }
                     }
@@ -125,7 +150,9 @@ final class RunWalk
                 default:
                     break;
             }
-            $blocks[$i] = $block;
+            if ($block !== $was) {
+                $blocks[$i] = $block;
+            }
         }
 
         return $blocks;
@@ -141,12 +168,15 @@ final class RunWalk
             if (!is_array($item)) {
                 continue;
             }
+            $was = $item;
             $at = "{$path}[{$i}]";
             $item = self::owner($item, $at, $where, $fn);
             if (is_array($item['children'] ?? null) && array_is_list($item['children'])) {
                 $item['children'] = self::items($item['children'], "{$at}.children", $where, $fn);
             }
-            $items[$i] = $item;
+            if ($item !== $was) {
+                $items[$i] = $item;
+            }
         }
 
         return $items;
@@ -167,12 +197,15 @@ final class RunWalk
             if (!is_array($run)) {
                 continue;
             }
+            $was = $run;
             $runPath = "{$at}.runs[{$j}]";
             $run = $fn($run, $runPath, $where);
             if (is_array($run['footnote'] ?? null) && is_array($run['footnote']['blocks'] ?? null) && array_is_list($run['footnote']['blocks'])) {
                 $run['footnote']['blocks'] = self::blocks($run['footnote']['blocks'], "{$runPath}.footnote.blocks", $where === 'body' ? 'footnote' : $where, $fn);
             }
-            $owner['runs'][$j] = $run;
+            if ($run !== $was) {
+                $owner['runs'][$j] = $run;
+            }
         }
 
         return $owner;

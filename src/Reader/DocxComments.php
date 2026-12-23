@@ -97,7 +97,7 @@ final class DocxComments
         if (!isset($targets['comments'])) {
             return null;
         }
-        $dom = PartXml::dom($zip->read($targets['comments']));
+        $dom = PartXml::textDom($zip->read($targets['comments']));
         if ($dom === null || $dom->documentElement === null) {
             return null;
         }
@@ -264,9 +264,9 @@ final class DocxComments
     {
         $first = $last = [];
         $n = 0;
-        foreach (RunWalk::all($doc) as ['run' => $run, 'where' => $where]) {
+        RunWalk::each($doc, static function (array $run, string $path, string $where) use (&$first, &$last, &$n): void {
             if ($where !== 'body') {
-                continue;
+                return;
             }
             foreach ($run['comments'] ?? [] as $id) {
                 $pos = (int) substr($id, 1) - 1;
@@ -274,7 +274,7 @@ final class DocxComments
                 $last[$pos] = $n;
             }
             $n++;
-        }
+        });
         ksort($first);
         $openAt = [];
         foreach ($first as $pos => $i) {
@@ -369,7 +369,7 @@ final class DocxComments
      */
     private function threads(?string $xml, array $byParaId): void
     {
-        $dom = PartXml::dom($xml);
+        $dom = PartXml::textDom($xml);
         if ($dom === null || $dom->documentElement === null) {
             return;
         }
@@ -417,6 +417,8 @@ final class DocxComments
 
     /**
      * A comment's text, one line per paragraph, and its last paragraph's w14:paraId.
+     * A paragraph inside another (in a text box) is a line of its own and no part of
+     * the outer one's, so text is taken once however deep the paragraphs nest.
      *
      * @return array{0: string, 1: ?string}
      */
@@ -424,22 +426,39 @@ final class DocxComments
     {
         $lines = [];
         $paraId = null;
-        foreach ($comment->getElementsByTagNameNS(self::NS_W, 'p') as $p) {
-            $line = '';
-            foreach ($p->getElementsByTagNameNS(self::NS_W, '*') as $el) {
-                $line .= match ($el->localName) {
+        self::collectBody($comment, null, $lines, $paraId);
+
+        return [implode("\n", $lines), $paraId];
+    }
+
+    /** @param list<string> $lines */
+    private static function collectBody(DOMElement $parent, ?int $line, array &$lines, ?string &$paraId): void
+    {
+        foreach ($parent->childNodes as $el) {
+            if (!$el instanceof DOMElement) {
+                continue;
+            }
+            $name = $el->namespaceURI === self::NS_W ? $el->localName : '';
+            if ($name === 'p') {
+                $lines[] = '';
+                $id = $el->getAttributeNS(self::NS_W14, 'paraId');
+                $paraId = $id !== '' ? strtoupper($id) : null;
+                self::collectBody($el, count($lines) - 1, $lines, $paraId);
+
+                continue;
+            }
+            if ($line !== null) {
+                $lines[$line] .= match ($name) {
                     't' => $el->textContent,
                     'tab' => "\t",
                     'br', 'cr' => "\n",
                     default => '',
                 };
             }
-            $lines[] = $line;
-            $id = $p->getAttributeNS(self::NS_W14, 'paraId');
-            $paraId = $id !== '' ? strtoupper($id) : null;
+            if ($el->firstElementChild !== null) {
+                self::collectBody($el, $line, $lines, $paraId);
+            }
         }
-
-        return [implode("\n", $lines), $paraId];
     }
 
     /**
@@ -449,7 +468,7 @@ final class DocxComments
      */
     private static function targets(?string $relsXml): array
     {
-        $dom = PartXml::dom($relsXml);
+        $dom = PartXml::textDom($relsXml);
         if ($dom === null || $dom->documentElement === null) {
             return [];
         }
