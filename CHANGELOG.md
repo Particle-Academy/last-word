@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-23
+
 ### Security
 
 - **A tracked change's old borders are checked like every other border.** `revision.format.from.borders` was not checked, and its border style was written unescaped. `validate()` now holds those borders to the rules every other border has, and the writer writes only the styles it has. **Consumer action:** upgrade. A document whose old formatting holds an invalid border is now refused; `validateAndRepair()` drops that border.
@@ -32,7 +34,7 @@
 - **Only the first mark on a footnote keeps its tracked changes** with `preserveTrackedChanges`. Every further mark holds the text with the changes accepted, and they are counted (`tracked-change`). Each mark used to carry them, so writing the document doubled them. **Consumer action:** none.
 - **A chart `read()` cannot model is counted** in `unrepresented` (`chart`): a type it does not support, one that cannot be read, or one in a header, footer or footnote. It used to be left out without a word. **Consumer action:** none.
 - **A picture used more than once is stored once.** The .docx holds one media file for each different picture, and writing holds one copy of it in memory. Every drawing keeps its own name, number, size and alt text. The limit on header and footer images together (32 MiB) counts each different picture once too, so a logo on many sections reads as a document that validates. **Consumer action:** none, unless you compare the bytes of written files: a document that uses a picture twice has fewer media files.
-- **What a header, footer, footnote or text box cannot hold is refused at every depth,** and a portable block is expanded at every depth. Both checks stopped at 64 levels. **Consumer action:** none, unless a document nested that deep holds such a block: `validate()` now refuses it and `validateAndRepair()` repairs it.
+- **What a header, footer, footnote or text box cannot hold is refused at every depth,** and a portable block is expanded at every depth. Both checks stopped at 64 levels. **Consumer action:** none, unless a document nested that deep holds such a block: `validate()` now refuses it. `validateAndRepair()` repairs what it can; a picture whose bytes are not a PNG or JPEG, or a tracked change in a header, stays refused.
 - **A footnote mark with only a picture or a page break beside it is kept,** in a paragraph of its own. The footnote's text used to be lost without a report. **Consumer action:** none.
 
 ## [0.22.0] - 2026-12-22
