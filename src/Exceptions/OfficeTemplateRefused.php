@@ -17,8 +17,8 @@ use RuntimeException;
  * - `not_convertible` there is no single declaration that can be rewritten.
  * - `odf_mimetype`    an ODF package whose `mimetype` is not first and stored.
  * - `bad_target`      the conversion target is not `document` or `template`.
- * - `refused_declaration`  its `[Content_Types].xml` declares a DOCTYPE, so what it
- *                     declares cannot be checked.
+ * - `refused_declaration`  its `[Content_Types].xml` declares a DOCTYPE or nests too
+ *                     deep to read, so what it declares cannot be checked.
  *
  * Branch on `reason`; the message is for people.
  */

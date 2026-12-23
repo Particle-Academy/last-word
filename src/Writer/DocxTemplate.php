@@ -120,9 +120,17 @@ final class DocxTemplate
         // These parts are copied into the output unchanged, so they get the same
         // refusal as the section: a Word package never legitimately carries a
         // DOCTYPE, and an internal subset is the entry point for entity expansion.
-        foreach (['styles' => $styles, 'theme' => $theme] as $what => $xml) {
-            if ($xml !== null && PartXml::declaresDoctype($xml)) {
+        // And because they are copied, they have to be strictly well-formed: a
+        // prefix that is never declared makes a file Word cannot open.
+        foreach (['styles' => $styles, 'theme' => $theme === '' ? null : $theme] as $what => $xml) {
+            if ($xml === null) {
+                continue;
+            }
+            if (PartXml::declaresDoctype($xml)) {
                 throw new TemplateException("The template's {$what} part declares a DOCTYPE, which is refused.");
+            }
+            if (! PartXml::isStrictlyWellFormed($xml)) {
+                throw new TemplateException("The template's {$what} part is not well-formed XML.");
             }
         }
 
@@ -217,20 +225,26 @@ final class DocxTemplate
     /**
      * `w:styleId` values declared in the part.
      *
-     * Read with a regex on purpose: the question is only "is this id already
-     * taken", the input is a part Word wrote, and a wrong answer costs a
-     * duplicate definition rather than a wrong document.
-     *
      * @return list<string>
+     *
+     * @throws TemplateException
      */
     private static function idsIn(string $stylesXml): array
     {
-        preg_match_all('/<w:style\b[^>]*\bw:styleId="([^"]*)"/', $stylesXml, $matches);
+        $dom = PartXml::dom($stylesXml);
+        if ($dom === null) {
+            throw new TemplateException("The template's styles part is not well-formed XML.");
+        }
+        $ids = [];
+        foreach ($dom->getElementsByTagName('style') as $style) {
+            foreach ($style->attributes as $attribute) {
+                if ($attribute->localName === 'styleId') {
+                    $ids[] = $attribute->value;
+                }
+            }
+        }
 
-        return array_values(array_unique(array_map(
-            static fn (string $id): string => html_entity_decode($id, ENT_XML1 | ENT_QUOTES, 'UTF-8'),
-            $matches[1],
-        )));
+        return array_values(array_unique($ids));
     }
 
     /** @throws TemplateException */

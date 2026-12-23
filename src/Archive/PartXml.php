@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LastWord\Archive;
 
 use DOMDocument;
+use DOMXPath;
 
 /**
  * The one way an XML part of an uploaded file gets parsed.
@@ -53,8 +54,72 @@ final class PartXml
             return null;
         }
         $dom = self::parse($xml, huge: $depth !== null);
+        if ($dom === null || $dom->doctype !== null) {
+            return null;
+        }
 
-        return $dom !== null && $dom->doctype === null ? $dom : null;
+        return $dom;
+    }
+
+    /**
+     * {@see dom()} for reading a part's text. A text element holds characters and
+     * nothing else, so one with elements in it is reduced to its text, once: read
+     * as it stands, text elements nested in each other give the same characters
+     * again at every level, and a file of a few KB fills the memory.
+     *
+     * Never for a CHECK of what a part holds: what sits inside a text element is
+     * gone from this document, and is still in the bytes.
+     */
+    public static function textDom(?string $xml): ?DOMDocument
+    {
+        $dom = self::dom($xml);
+        if ($dom === null) {
+            return null;
+        }
+        $found = (new DOMXPath($dom))->query("/descendant::*[*][local-name() = 't' or local-name() = 'delText' or local-name() = 'instrText' or local-name() = 'delInstrText']");
+        foreach ($found === false ? [] : iterator_to_array($found) as $element) {
+            if ($element->isConnected) { // not inside one already reduced
+                $element->textContent = $element->textContent;
+            }
+        }
+
+        return $dom;
+    }
+
+    /**
+     * Whether a part has no error libxml would read past, such as a prefix that is
+     * never declared. For a part that is copied, which others then have to open.
+     */
+    public static function isStrictlyWellFormed(string $xml): bool
+    {
+        [$dom, $errors] = self::attempt($xml, huge: self::nestingDepth($xml) !== null);
+        foreach ($errors as $error) {
+            // 99 is a namespace name that is no valid URI, which readers accept.
+            if ($error->level >= LIBXML_ERR_ERROR && $error->code !== 99) {
+                return false;
+            }
+        }
+
+        return $dom !== null;
+    }
+
+    /**
+     * Whether a part that {@see dom()} did not read was refused for its depth,
+     * rather than being no XML at all.
+     */
+    public static function nestsTooDeep(string $xml): bool
+    {
+        $depth = self::nestingDepth($xml);
+        if ($depth !== null) {
+            return $depth > self::MAX_DEPTH;
+        }
+        foreach (self::attempt($xml)[1] as $error) {
+            if (stripos($error->message, 'depth') !== false) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -201,12 +266,23 @@ final class PartXml
      */
     private static function parse(string $xml, bool $huge = false): ?DOMDocument
     {
+        return self::attempt($xml, $huge, LIBXML_NOERROR | LIBXML_NOWARNING)[0];
+    }
+
+    /** @return array{0: ?DOMDocument, 1: list<\LibXMLError>} */
+    private static function attempt(string $xml, bool $huge = false, int $flags = 0): array
+    {
+        if ($xml === '') {
+            return [null, []];
+        }
         $dom = new DOMDocument();
         $prev = libxml_use_internal_errors(true);
-        $loaded = $dom->loadXML($xml, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING | ($huge ? LIBXML_PARSEHUGE : 0));
+        libxml_clear_errors();
+        $loaded = $dom->loadXML($xml, LIBXML_NONET | $flags | ($huge ? LIBXML_PARSEHUGE : 0));
+        $errors = libxml_get_errors();
         libxml_clear_errors();
         libxml_use_internal_errors($prev);
 
-        return $loaded ? $dom : null;
+        return [$loaded ? $dom : null, $errors];
     }
 }

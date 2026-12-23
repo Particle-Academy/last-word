@@ -5,6 +5,7 @@
 ### Security
 
 - **A border style could put markup into the document.** `revision.format.from.borders` was not checked, and the border style in it was written unescaped. A crafted .docx read with `preserveTrackedChanges` and written back, or a document from an agent, could add a live field (one that fetches a URL) to `document.xml` while `validate()` reported nothing. Those borders now face the rules every other border does, and the writer writes only the styles it has. **Consumer action:** upgrade. A document whose old formatting holds an invalid border is now refused; `validateAndRepair()` drops that border.
+- **BREAKING: a package whose content types nest too deep to read is refused** with `OfficeTemplateRefused` (`refused_declaration`). `[Content_Types].xml` nested past 257 levels could not be read, and the package then counted as an ordinary document, so a macro-enabled template got past the check that refuses it. **Consumer action:** none; no Office program writes such a file.
 
 ### Fixed
 
@@ -17,6 +18,9 @@
 - **Deleted text more than 64 levels deep no longer shows.** `toMarkdown()`, `toPortable()` and `describe()` accept tracked changes at every depth. `validate()` also checks tracked changes, comments, bookmarks and internal links at every depth. **Consumer action:** none, unless a document nested that deep holds an invalid one: it is now refused.
 - **A deleted paragraph mark joins the empty paragraph after it, not the one after that.** "one" with a deleted mark, an empty paragraph, then "two" read as "onetwo"; it now reads as "one" and "two". With `preserveTrackedChanges` that empty paragraph is kept in the model (`runs: []`), so accepting later gives the same. **Consumer action:** none.
 - **A colour with a line break after it is refused.** `"#FF0000\n"` used to pass `validate()`. **Consumer action:** none, unless you send one.
+- **BREAKING: a template whose header, footer, styles or theme part is not strictly well-formed XML is refused** with `TemplateException` (`The template's ... part is not well-formed XML.`), such as one with a prefix that is never declared. The parts are copied as they are, so the document could not be opened. **Consumer action:** open such a template in Word and save it again.
+- **A letterhead with numbers for relationship ids (`Id="1"`) no longer throws a `TypeError`,** and one whose header part sits at the root of the package finds its images. **Consumer action:** none.
+- **A template's style ids are read from its XML,** so one written with single quotes is known, and one in a comment is not. **Consumer action:** none.
 
 ## [0.22.0] - 2026-12-22
 

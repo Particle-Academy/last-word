@@ -6,6 +6,7 @@ namespace LastWord\Writer;
 
 use DOMDocument;
 use DOMElement;
+use DOMText;
 use LastWord\Archive\PartXml;
 use LastWord\Archive\SourceArchive;
 use LastWord\Exceptions\TemplateException;
@@ -325,7 +326,7 @@ final class TemplateSection
         if (strlen($xml) > self::PART_LIMIT) {
             throw new TemplateException("The template's {$kind} part is larger than " . self::PART_LIMIT . ' bytes.');
         }
-        $dom = self::dom($xml, $kind);
+        $dom = self::dom($xml, $kind, carried: true);
         $root = $dom->documentElement;
         if ($root === null || $root->namespaceURI !== self::NS_W || $root->localName !== ($kind === 'header' ? 'hdr' : 'ftr')) {
             throw new TemplateException("The template's {$kind} part is not a WordprocessingML {$kind}.");
@@ -345,9 +346,11 @@ final class TemplateSection
             }
         }
 
-        $base = substr($source, 0, (int) strrpos($source, '/') + 1);
+        $slash = strrpos($source, '/');
+        $base = $slash === false ? '' : substr($source, 0, $slash + 1); // a part may sit at the package root
         $out = '';
         foreach ($rels as $id => $rel) {
+            $id = (string) $id; // PHP makes the array key "1" an int
             if ($rel['external']) {
                 if ($rel['type'] !== 'hyperlink' || preg_match('/^(?:https?:\/\/|mailto:)/i', $rel['target']) !== 1) {
                     throw new TemplateException("The template's {$kind} links to something outside the document that is not a web or mail link; a linked image would be fetched every time the document opens.");
@@ -391,8 +394,26 @@ final class TemplateSection
     /** @throws TemplateException */
     private static function refuseFetchingContent(DOMDocument $dom, string $kind): void
     {
-        $stack = [];
-        foreach ($dom->getElementsByTagName('*') as $el) {
+        $refuse = static function () use ($kind): never {
+            throw new TemplateException("The template's {$kind} has a field that pulls content in from outside the document.");
+        };
+        // An instruction is matched again only from where the last match stopped
+        // (less the longest field name), so `separate` marks cost what they add.
+        $fetches = static function (array &$field): bool {
+            $from = max(0, $field[1] - 16);
+            $field[1] = strlen($field[0]);
+
+            return $from < $field[1] && preg_match(self::FETCHING_FIELDS, $field[0], $m, 0, $from) === 1;
+        };
+        $stack = []; // open fields, each [instruction, how much of it was matched]
+        foreach (self::fieldNodes($dom) as $el) {
+            if ($el instanceof DOMText) {
+                if ($stack !== []) {
+                    $stack[count($stack) - 1][0] .= $el->data;
+                }
+
+                continue;
+            }
             foreach ($el->attributes ?? [] as $attribute) {
                 if (in_array(strtolower((string) $attribute->localName), ['src', 'href'], true)
                     && preg_match('/^(?:[a-z][a-z0-9+.\-]*:|\/\/|\\\\)/i', trim($attribute->value)) === 1) {
@@ -402,26 +423,53 @@ final class TemplateSection
             if ($el->namespaceURI !== self::NS_W) {
                 continue;
             }
-            $instr = null;
             if ($el->localName === 'fldSimple') {
-                $instr = $el->getAttributeNS(self::NS_W, 'instr');
+                if (preg_match(self::FETCHING_FIELDS, $el->getAttributeNS(self::NS_W, 'instr')) === 1) {
+                    $refuse();
+                }
             } elseif ($el->localName === 'fldChar') {
                 $type = $el->getAttributeNS(self::NS_W, 'fldCharType');
                 if ($type === 'begin') {
-                    $stack[] = '';
-                } elseif ($type === 'end' || $type === 'separate') {
-                    $instr = $stack === [] ? null : ($type === 'end' ? array_pop($stack) : $stack[count($stack) - 1]);
+                    $stack[] = ['', 0];
+                } elseif (($type === 'end' || $type === 'separate') && $stack !== []) {
+                    if ($fetches($stack[count($stack) - 1])) {
+                        $refuse();
+                    }
+                    if ($type === 'end') {
+                        array_pop($stack);
+                    }
                 }
-            } elseif ($el->localName === 'instrText' && $stack !== []) {
-                $stack[count($stack) - 1] .= $el->textContent;
-            }
-            if (is_string($instr) && preg_match(self::FETCHING_FIELDS, $instr) === 1) {
-                throw new TemplateException("The template's {$kind} has a field that pulls content in from outside the document.");
             }
         }
-        foreach ($stack as $instr) {
-            if (preg_match(self::FETCHING_FIELDS, $instr) === 1) {
-                throw new TemplateException("The template's {$kind} has a field that pulls content in from outside the document.");
+        foreach ($stack as $field) {
+            if ($fetches($field)) {
+                $refuse();
+            }
+        }
+    }
+
+    /**
+     * Every element, and every piece of text inside a `w:instrText`, in document
+     * order and each once: text elements nested in each other are not read again
+     * at every level, and a field mark hidden in one is still seen.
+     *
+     * @return \Generator<int, DOMElement|DOMText>
+     */
+    private static function fieldNodes(\DOMNode $root): \Generator
+    {
+        $open = [[$root, false]]; // [node, whether it is inside an instruction], the next one last
+        while ($open !== []) {
+            [$node, $inside] = array_pop($open);
+            if ($node instanceof DOMText) {
+                if ($inside) {
+                    yield $node;
+                }
+            } elseif ($node instanceof DOMElement) {
+                yield $node;
+                $inside = $inside || ($node->localName === 'instrText' && $node->namespaceURI === self::NS_W);
+            }
+            for ($child = $node->lastChild; $child !== null; $child = $child->previousSibling) {
+                $open[] = [$child, $inside];
             }
         }
     }
@@ -621,13 +669,15 @@ final class TemplateSection
     // ─── XML ─────────────────────────────────────────────────────────────
 
     /** @throws TemplateException */
-    private static function dom(string $xml, string $what): DOMDocument
+    private static function dom(string $xml, string $what, bool $carried = false): DOMDocument
     {
         if (PartXml::declaresDoctype($xml)) {
             throw new TemplateException("The template's {$what} part declares a DOCTYPE, which is refused.");
         }
         $dom = PartXml::dom($xml);
-        if ($dom === null || $dom->documentElement === null) {
+        // A part copied into the output has to be right, not only readable: libxml
+        // reads past an undeclared prefix, and Word then cannot open the file.
+        if ($dom === null || $dom->documentElement === null || ($carried && ! PartXml::isStrictlyWellFormed($xml))) {
             throw new TemplateException("The template's {$what} part is not well-formed XML.");
         }
 
