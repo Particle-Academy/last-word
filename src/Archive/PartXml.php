@@ -104,25 +104,6 @@ final class PartXml
     }
 
     /**
-     * Whether a part that {@see dom()} did not read was refused for its depth,
-     * rather than being no XML at all.
-     */
-    public static function nestsTooDeep(string $xml): bool
-    {
-        $depth = self::nestingDepth($xml);
-        if ($depth !== null) {
-            return $depth > self::MAX_DEPTH;
-        }
-        foreach (self::attempt($xml)[1] as $error) {
-            if (stripos($error->message, 'depth') !== false) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
      * The deepest element nesting in a part, or null when a byte walk cannot vouch
      * for it: not UTF-8 or a declared ASCII-compatible encoding, any `<!` other
      * than a comment or CDATA (so no DOCTYPE and no declaration), text before the

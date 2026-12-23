@@ -62,9 +62,11 @@ it('refuses a carried part that is not strictly well-formed', function (string $
 ]);
 
 it('still carries a header with a namespace that is only unusual', function (): void {
-    $header = RawDocx::part('hdr', '<w:p xmlns:q="relative/name" q:id="1"/>');
+    foreach (['relative/name', 'not a URI %'] as $name) {
+        $header = RawDocx::part('hdr', '<w:p xmlns:q="' . $name . '" q:id="1"/>');
 
-    expect(tpWrite(tpTemplate($header))['word/header1.xml'])->toBe($header);
+        expect(tpWrite(tpTemplate($header))['word/header1.xml'])->toBe($header);
+    }
 });
 
 it('carries a letterhead whose relationship ids are numbers', function (): void {

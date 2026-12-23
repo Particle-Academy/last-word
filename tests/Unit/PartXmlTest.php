@@ -255,12 +255,29 @@ it('refuses it when converting too', function (): void {
     expect(fn () => Agent::convertTemplate(pxZip($parts)))->toThrow(OfficeTemplateRefused::class);
 });
 
-it('leaves a merely malformed declaration as it was', function (): void {
+it('refuses a declaration that cannot be read at all', function (string $xml): void {
     $parts = pxDocx();
-    $parts['[Content_Types].xml'] = '<Types>';
+    $parts['[Content_Types].xml'] = $xml;
+    foreach ([static fn () => Agent::read(pxZip($parts)), static fn () => Agent::convertTemplate(pxZip($parts))] as $open) {
+        $reason = null;
+        try {
+            $open();
+        } catch (OfficeTemplateRefused $e) {
+            $reason = $e->reason;
+        }
+        expect($reason)->toBe('refused_declaration');
+    }
+})->with([
+    'never closed' => ['<Types>'],
+    'empty' => [''],
+    'no XML' => ['Types'],
+    'one the parser gives up on' => [function (): string {
+        $types = (string) strstr(pxDeclaringMacros()['[Content_Types].xml'], '<Types');
+        $long = str_replace('</Types>', '<' . str_repeat('n', 60000) . '/></Types>', $types);
 
-    expect(substr_count(pxRead($parts), PX_MARKER))->toBe(6);
-});
+        return "\xFF\xFE" . mb_convert_encoding('<?xml version="1.0" encoding="UTF-16"?>' . $long, 'UTF-16LE', 'UTF-8');
+    }],
+]);
 
 /* ---------------- the gate on its own ---------------- */
 
