@@ -36,6 +36,12 @@ final class Validator
     /** Band image bytes so far, across the document's page and every break's: the limit is the document's. */
     private int $bandMedia = 0;
 
+    /** @var array<string, true> the images in that total, by the hash of their bytes: one shown again adds nothing */
+    private array $bandImages = [];
+
+    /** @var array<string, string|null> a band image's data URL => what is wrong with it, decoded once however often it is shown */
+    private array $bandImageErrors = [];
+
     /**
      * A top-level break's path => the document as its stretch sees it. Holding the
      * paths is also what tells a top-level break from a nested one.
@@ -87,6 +93,8 @@ final class Validator
         $this->validateNumber($doc['defaultSize'] ?? null, 'defaultSize', 'defaultSize', $errors, true);
 
         $this->bandMedia = 0;
+        $this->bandImages = [];
+        $this->bandImageErrors = [];
         $this->stretchAt = [];
         if (isset($doc['page'])) {
             if (!is_array($doc['page'])) {
@@ -447,7 +455,8 @@ final class Validator
      * checked the way a template letterhead's media are -- PNG or JPEG matching
      * the declared type by its leading bytes, at most
      * {@see TemplateSection::MEDIA_LIMIT} each and
-     * {@see TemplateSection::MEDIA_TOTAL_LIMIT} across the header and footer.
+     * {@see TemplateSection::MEDIA_TOTAL_LIMIT} across every header and footer,
+     * where an image shown more than once counts once.
      *
      * @param  array<string, mixed>  $band
      * @param  list<array{path: string, message: string}>  $errors
@@ -476,18 +485,15 @@ final class Validator
         } finally {
             $this->context = $outer;
         }
-        $this->validateBandContent($blocks, $path, $this->bandMedia, $errors);
+        $this->validateBandContent($blocks, $path, $errors);
     }
 
     /**
      * @param  list<mixed>  $blocks
      * @param  list<array{path: string, message: string}>  $errors
      */
-    private function validateBandContent(array $blocks, string $path, int &$mediaTotal, array &$errors, int $depth = 0): void
+    private function validateBandContent(array $blocks, string $path, array &$errors): void
     {
-        if ($depth > Portable::MAX_DEPTH) {
-            return;
-        }
         foreach ($blocks as $i => $block) {
             if (!is_array($block)) {
                 continue;
@@ -499,30 +505,57 @@ final class Validator
 
                 continue;
             }
-            if ($type === 'image' && is_string($block['src'] ?? null)
-                && preg_match('#^data:image/(png|jpe?g);base64,(.*)$#s', $block['src'], $m) === 1) {
-                $bytes = base64_decode($m[2], true);
-                if ($bytes === false || !TemplateSection::looksLike($m[1] === 'png' ? 'png' : 'jpeg', $bytes)) {
-                    $errors[] = self::error("{$at}.src", 'a header or footer image must be PNG or JPEG bytes matching its data URL type');
-                } elseif (strlen($bytes) > TemplateSection::MEDIA_LIMIT) {
-                    $errors[] = self::error("{$at}.src", 'a header or footer image is over ' . TemplateSection::MEDIA_LIMIT . ' bytes');
-                } elseif (($mediaTotal += strlen($bytes)) > TemplateSection::MEDIA_TOTAL_LIMIT) {
-                    $errors[] = self::error("{$at}.src", 'header and footer images together are over ' . TemplateSection::MEDIA_TOTAL_LIMIT . ' bytes');
+            if ($type === 'image' && is_string($block['src'] ?? null)) {
+                $error = $this->bandImageError($block['src']);
+                if ($error !== null) {
+                    $errors[] = self::error("{$at}.src", $error);
                 }
             }
             if ($type === 'quote' && is_array($block['blocks'] ?? null)) {
-                $this->validateBandContent($block['blocks'], "{$at}.blocks", $mediaTotal, $errors, $depth + 1);
+                $this->validateBandContent($block['blocks'], "{$at}.blocks", $errors);
             }
             if ($type === 'table' && is_array($block['rows'] ?? null)) {
                 foreach ($block['rows'] as $r => $row) {
                     foreach (is_array($row) && is_array($row['cells'] ?? null) ? $row['cells'] : [] as $c => $cell) {
                         if (is_array($cell) && is_array($cell['blocks'] ?? null)) {
-                            $this->validateBandContent($cell['blocks'], "{$at}.rows[{$r}].cells[{$c}].blocks", $mediaTotal, $errors, $depth + 1);
+                            $this->validateBandContent($cell['blocks'], "{$at}.rows[{$r}].cells[{$c}].blocks", $errors);
                         }
                     }
                 }
             }
         }
+    }
+
+    /**
+     * What is wrong with a header or footer image's bytes, or null. The total counts
+     * each distinct image once, so the one that goes over it is reported once too.
+     */
+    private function bandImageError(string $src): ?string
+    {
+        if (array_key_exists($src, $this->bandImageErrors)) {
+            return $this->bandImageErrors[$src];
+        }
+        $this->bandImageErrors[$src] = null;
+        if (preg_match('#^data:image/(png|jpe?g);base64,#', $src, $m) !== 1) {
+            return null; // refused as an image, or a registered one
+        }
+        $bytes = base64_decode(substr($src, strlen($m[0])), true);
+        if ($bytes === false || !TemplateSection::looksLike($m[1] === 'png' ? 'png' : 'jpeg', $bytes)) {
+            return $this->bandImageErrors[$src] = 'a header or footer image must be PNG or JPEG bytes matching its data URL type';
+        }
+        if (strlen($bytes) > TemplateSection::MEDIA_LIMIT) {
+            return $this->bandImageErrors[$src] = 'a header or footer image is over ' . TemplateSection::MEDIA_LIMIT . ' bytes';
+        }
+        $hash = hash('sha256', $bytes);
+        if (!isset($this->bandImages[$hash])) {
+            $this->bandImages[$hash] = true;
+            $this->bandMedia += strlen($bytes);
+            if ($this->bandMedia > TemplateSection::MEDIA_TOTAL_LIMIT) {
+                return 'header and footer images together are over ' . TemplateSection::MEDIA_TOTAL_LIMIT . ' bytes';
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -1283,11 +1316,8 @@ final class Validator
      * @param  list<mixed>  $blocks
      * @param  list<array{path: string, message: string}>  $errors
      */
-    private function refuseInFootnote(array $blocks, string $path, array &$errors, int $depth = 0): void
+    private function refuseInFootnote(array $blocks, string $path, array &$errors): void
     {
-        if ($depth > Portable::MAX_DEPTH) {
-            return;
-        }
         foreach ($blocks as $i => $block) {
             if (!is_array($block)) {
                 continue;
@@ -1300,13 +1330,13 @@ final class Validator
                 continue;
             }
             if ($type === 'quote' && is_array($block['blocks'] ?? null)) {
-                $this->refuseInFootnote($block['blocks'], "{$at}.blocks", $errors, $depth + 1);
+                $this->refuseInFootnote($block['blocks'], "{$at}.blocks", $errors);
             }
             if ($type === 'table' && is_array($block['rows'] ?? null)) {
                 foreach ($block['rows'] as $r => $row) {
                     foreach (is_array($row) && is_array($row['cells'] ?? null) ? $row['cells'] : [] as $c => $cell) {
                         if (is_array($cell) && is_array($cell['blocks'] ?? null)) {
-                            $this->refuseInFootnote($cell['blocks'], "{$at}.rows[{$r}].cells[{$c}].blocks", $errors, $depth + 1);
+                            $this->refuseInFootnote($cell['blocks'], "{$at}.rows[{$r}].cells[{$c}].blocks", $errors);
                         }
                     }
                 }

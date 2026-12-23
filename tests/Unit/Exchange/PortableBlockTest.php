@@ -114,3 +114,18 @@ it('converts explicitly with fromPortable, to edit before placing', function ():
         ->and(array_column($r['blocks'], 'type'))->toBe(['paragraph', 'table'])
         ->and(Agent::validate(['blocks' => $r['blocks']]))->toBe([]);
 });
+
+it('expands a portable block at every depth', function (int $depth): void {
+    $quoted = static function (array $blocks) use ($depth): array {
+        for ($i = 0; $i < $depth; $i++) {
+            $blocks = [['type' => 'quote', 'blocks' => $blocks]];
+        }
+
+        return $blocks;
+    };
+    $portable = ['type' => 'portable', 'content' => lwpbContent()];
+    $deep = Agent::validateAndRepair(['blocks' => $quoted([$portable])]);
+
+    expect($deep['ok'])->toBeTrue()
+        ->and($deep['schema']['blocks'])->toBe($quoted(Agent::validateAndRepair(['blocks' => [$portable]])['schema']['blocks']));
+})->with([2, 70, 110]);

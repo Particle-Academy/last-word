@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace LastWord\Schema;
 
-use LastWord\Exchange\Portable;
 
 /**
  * Shapes and text boxes: the `shape` block. A DrawingML shape (`wps:wsp`) with a
@@ -242,7 +241,7 @@ final class Shapes
     public static function validateContent(array $blocks, string $path): array
     {
         $errors = [];
-        self::refuseInBox($blocks, $path, $errors, 0);
+        self::refuseInBox($blocks, $path, $errors);
         [$count, $text] = self::measure($blocks);
         if ($count > self::MAX_BOX_BLOCKS) {
             $errors[] = self::error($path, 'a text box holds at most ' . self::MAX_BOX_BLOCKS . " blocks, counted at every depth (found {$count}); continue the text after it", 'shape_content_too_large');
@@ -258,11 +257,8 @@ final class Shapes
      * @param  list<mixed>  $blocks
      * @param  list<array{path: string, message: string, code: string}>  $errors
      */
-    private static function refuseInBox(array $blocks, string $path, array &$errors, int $depth): void
+    private static function refuseInBox(array $blocks, string $path, array &$errors): void
     {
-        if ($depth > Portable::MAX_DEPTH) {
-            return;
-        }
         foreach ($blocks as $i => $block) {
             if (!is_array($block)) {
                 continue;
@@ -278,17 +274,17 @@ final class Shapes
                 $errors[] = self::error("{$at}.revision", 'a text box carries no tracked changes; accept them first', 'shape_content_refused');
             }
             self::refuseInRuns($block['runs'] ?? null, "{$at}.runs", $errors);
-            self::refuseInItems($block['items'] ?? null, "{$at}.items", $errors, $depth);
+            self::refuseInItems($block['items'] ?? null, "{$at}.items", $errors);
             foreach (self::children($block) as [$childPath, $children]) {
-                self::refuseInBox($children, "{$at}.{$childPath}", $errors, $depth + 1);
+                self::refuseInBox($children, "{$at}.{$childPath}", $errors);
             }
         }
     }
 
     /** @param  list<array{path: string, message: string, code: string}>  $errors */
-    private static function refuseInItems(mixed $items, string $path, array &$errors, int $depth): void
+    private static function refuseInItems(mixed $items, string $path, array &$errors): void
     {
-        if (!is_array($items) || !array_is_list($items) || $depth > Portable::MAX_DEPTH) {
+        if (!is_array($items) || !array_is_list($items)) {
             return;
         }
         foreach ($items as $i => $item) {
@@ -299,7 +295,7 @@ final class Shapes
                 $errors[] = self::error("{$path}[{$i}].revision", 'a text box carries no tracked changes; accept them first', 'shape_content_refused');
             }
             self::refuseInRuns($item['runs'] ?? null, "{$path}[{$i}].runs", $errors);
-            self::refuseInItems($item['children'] ?? null, "{$path}[{$i}].children", $errors, $depth + 1);
+            self::refuseInItems($item['children'] ?? null, "{$path}[{$i}].children", $errors);
         }
     }
 
@@ -355,13 +351,10 @@ final class Shapes
      * @param  list<mixed>  $blocks
      * @return array{0: int, 1: int}
      */
-    public static function measure(array $blocks, int $depth = 0): array
+    public static function measure(array $blocks): array
     {
         $count = 0;
         $text = 0;
-        if ($depth > Portable::MAX_DEPTH) {
-            return [0, 0];
-        }
         foreach ($blocks as $block) {
             if (!is_array($block)) {
                 continue;
@@ -371,11 +364,11 @@ final class Shapes
             if (is_string($block['text'] ?? null)) {
                 $text += mb_strlen($block['text']);
             }
-            [$c, $t] = self::measureItems($block['items'] ?? null, $depth);
+            [$c, $t] = self::measureItems($block['items'] ?? null);
             $count += $c;
             $text += $t;
             foreach (self::children($block) as [, $children]) {
-                [$c, $t] = self::measure($children, $depth + 1);
+                [$c, $t] = self::measure($children);
                 $count += $c + 1;
                 $text += $t;
             }
@@ -385,9 +378,9 @@ final class Shapes
     }
 
     /** @return array{0: int, 1: int} */
-    private static function measureItems(mixed $items, int $depth): array
+    private static function measureItems(mixed $items): array
     {
-        if (!is_array($items) || $depth > Portable::MAX_DEPTH) {
+        if (!is_array($items)) {
             return [0, 0];
         }
         $count = 0;
@@ -398,7 +391,7 @@ final class Shapes
             }
             $count++;
             $text += self::runText($item['runs'] ?? null);
-            [$c, $t] = self::measureItems($item['children'] ?? null, $depth + 1);
+            [$c, $t] = self::measureItems($item['children'] ?? null);
             $count += $c;
             $text += $t;
         }
@@ -423,11 +416,8 @@ final class Shapes
      *
      * @param  list<mixed>  $blocks
      */
-    public static function count(array $blocks, int $depth = 0): int
+    public static function count(array $blocks): int
     {
-        if ($depth > Portable::MAX_DEPTH) {
-            return 0;
-        }
         $n = 0;
         foreach ($blocks as $block) {
             if (!is_array($block)) {
@@ -437,7 +427,7 @@ final class Shapes
                 $n++;
             }
             foreach (self::children($block) as [, $children]) {
-                $n += self::count($children, $depth + 1);
+                $n += self::count($children);
             }
         }
 
@@ -480,18 +470,18 @@ final class Shapes
      * @param  array<string, mixed>  $shape
      * @return list<array<string, mixed>>
      */
-    public static function flatten(array $shape, int $depth = 0): array
+    public static function flatten(array $shape): array
     {
         $blocks = is_array($shape['blocks'] ?? null) && array_is_list($shape['blocks']) ? $shape['blocks'] : [];
 
-        return self::flattenList($blocks, $depth);
+        return self::flattenList($blocks);
     }
 
     /**
      * @param  list<mixed>  $blocks
      * @return list<array<string, mixed>>
      */
-    public static function flattenList(array $blocks, int $depth = 0): array
+    public static function flattenList(array $blocks): array
     {
         $out = [];
         foreach ($blocks as $block) {
@@ -499,9 +489,7 @@ final class Shapes
                 continue;
             }
             if (($block['type'] ?? null) === 'shape') {
-                if ($depth <= Portable::MAX_DEPTH) {
-                    array_push($out, ...self::flatten($block, $depth + 1));
-                }
+                array_push($out, ...self::flatten($block));
 
                 continue;
             }
@@ -521,10 +509,7 @@ final class Shapes
         $all = 0;
         $boxes = 0;
         $floating = 0;
-        $walk = static function (array $list, int $depth) use (&$walk, &$all, &$boxes, &$floating): void {
-            if ($depth > Portable::MAX_DEPTH) {
-                return;
-            }
+        $walk = static function (array $list) use (&$walk, &$all, &$boxes, &$floating): void {
             foreach ($list as $block) {
                 if (!is_array($block)) {
                     continue;
@@ -535,11 +520,11 @@ final class Shapes
                     $floating += is_array($block['anchor'] ?? null) ? 1 : 0;
                 }
                 foreach (self::children($block) as [, $children]) {
-                    $walk($children, $depth + 1);
+                    $walk($children);
                 }
             }
         };
-        $walk($blocks, 0);
+        $walk($blocks);
         if ($all === 0) {
             return null;
         }

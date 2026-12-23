@@ -89,6 +89,33 @@ it('reads a file nested deeper than it can be written back as one that can', fun
         ->and(Agent::toBytes($doc))->toBeString();
 });
 
+it('refuses what a header, a footnote or a text box cannot hold, at every depth', function (string $where, array $block, int $depth): void {
+    $in = static fn (array $blocks): array => match ($where) {
+        'header', 'firstFooter' => ['page' => [$where => ['blocks' => $blocks]], 'blocks' => []],
+        'footnote' => ['blocks' => [['type' => 'paragraph', 'runs' => [['text' => 'x'], ['text' => '', 'footnote' => ['blocks' => $blocks]]]]]],
+        'text box' => ['blocks' => [['type' => 'shape', 'widthPx' => 90, 'heightPx' => 90, 'blocks' => $blocks]]],
+    };
+    $doc = $in(mlQuotes($depth, [$block]));
+    expect(Agent::validate($in(mlQuotes($depth, [mlLeaves()[0]]))))->toBe([])
+        ->and(Agent::validate($doc))->not->toBe([]);
+
+    $fixed = Agent::validateAndRepair($doc);
+    expect($fixed['ok'])->toBeTrue()
+        ->and(Agent::validate($fixed['schema']))->toBe([])
+        ->and(Agent::toBytes($fixed['schema']))->toBeString();
+})->with(['header', 'firstFooter', 'footnote', 'text box'])->with([
+    'a chart' => [fn () => mlLeaves()[4]],
+    'a page break' => [['type' => 'pageBreak']],
+    'a table of contents' => [['type' => 'toc']],
+    'a shape' => [fn () => mlLeaves()[5]],
+])->with([2, 70, 110]);
+
+it('checks the bytes of a header picture at every depth', function (int $depth): void {
+    $picture = ['type' => 'image', 'src' => 'data:image/png;base64,bm90IGEgcG5n'];
+
+    expect(Agent::validate(['page' => ['header' => ['blocks' => mlQuotes($depth, [$picture])]], 'blocks' => []]))->not->toBe([]);
+})->with([2, 70, 110]);
+
 it('leaves a document that nests less exactly as it is', function (): void {
     $doc = ['blocks' => [...mlQuotes(120, mlLeaves()), ...mlTables(5, mlLeaves())]];
 

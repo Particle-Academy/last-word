@@ -18,9 +18,6 @@ final class Portable
 {
     public const TYPE = 'portable';
 
-    /** Quotes and table cells nested deeper than this are not searched for portable blocks. */
-    public const MAX_DEPTH = 64;
-
     /** @var list<array{path: string, message: string}> */
     private array $notes = [];
 
@@ -42,7 +39,7 @@ final class Portable
     {
         $x = new self;
         if (is_array($doc['blocks'] ?? null) && array_is_list($doc['blocks'])) {
-            $doc['blocks'] = $x->blocks($doc['blocks'], 'blocks', '/blocks', 0);
+            $doc['blocks'] = $x->blocks($doc['blocks'], 'blocks', '/blocks');
         }
 
         return ['doc' => $doc, 'notes' => $x->notes, 'report' => $x->report, 'expanded' => $x->expanded];
@@ -52,11 +49,8 @@ final class Portable
      * @param  list<mixed>  $blocks
      * @return list<mixed>
      */
-    private function blocks(array $blocks, string $path, string $pointer, int $depth): array
+    private function blocks(array $blocks, string $path, string $pointer): array
     {
-        if ($depth > self::MAX_DEPTH) {
-            return $blocks; // a recursion bound: nothing this deep is expanded
-        }
         $out = [];
         foreach ($blocks as $i => $block) {
             $at = "{$path}[{$i}]";
@@ -82,7 +76,7 @@ final class Portable
                 continue;
             }
             if ($type === 'quote' && is_array($block['blocks'] ?? null) && array_is_list($block['blocks'])) {
-                $block['blocks'] = $this->blocks($block['blocks'], "{$at}.blocks", "{$ptr}/blocks", $depth + 1);
+                $block['blocks'] = $this->blocks($block['blocks'], "{$at}.blocks", "{$ptr}/blocks");
             }
             if ($type === 'table' && is_array($block['rows'] ?? null) && array_is_list($block['rows'])) {
                 foreach ($block['rows'] as $r => $row) {
@@ -95,7 +89,6 @@ final class Portable
                                 $cell['blocks'],
                                 "{$at}.rows[{$r}].cells[{$c}].blocks",
                                 "{$ptr}/rows/{$r}/cells/{$c}/blocks",
-                                $depth + 1,
                             );
                         }
                     }
