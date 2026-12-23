@@ -301,6 +301,8 @@ final class DocxReader
             throw new TrackedChangesRefused(...$this->trackedChanges);
         }
         $this->unrepresented = [];
+        $this->notedAt = [];
+        $this->lost = null;
         $this->bookmarksSeen = [];
         $this->bookmarkIds = [];
         $this->tocCount = 0;
@@ -347,6 +349,9 @@ final class DocxReader
         $page = $this->parsePage($sections[0], $dom->documentElement);
         $this->contentWidth = Schema::columnTextTwips($page['columns'] ?? null, $this->contentWidthOf($sections[0]));
         $this->sectionColumns = Schema::columnCount($page['columns'] ?? null);
+        if ($page !== null) {
+            $dropped += self::fitColumns($page);
+        }
         $this->planSections($sections, $page ?? []);
         $dropped += $this->droppedByFirstSection($sections[0]);
         $blocks = $body !== null ? $this->parseBlockContainer($body, true) : [];
@@ -369,7 +374,7 @@ final class DocxReader
             $doc['page'] = $page;
         }
         if ($dropped > 0) {
-            $this->unrepresented[] = ['where' => '/page', 'kind' => 'layout-not-preserved', 'count' => $dropped];
+            $this->noteShapeAt('/page', 'layout-not-preserved', $dropped);
         }
         foreach ($this->parseDocDefaults() as $key => $value) {
             $doc[$key] = $value;
@@ -397,6 +402,9 @@ final class DocxReader
         }
 
         $doc['blocks'] = $blocks;
+        if ($this->comments !== null) {
+            $doc = $this->comments->settle($doc);
+        }
         $review = $this->comments?->finish() ?? ['comments' => [], 'unrepresented' => []];
         if ($review['comments'] !== []) {
             $doc['comments'] = $review['comments'];
@@ -505,9 +513,12 @@ final class DocxReader
             if ($k === 0) {
                 continue;
             }
-            $mark = count($this->unrepresented);
+            // Its own reports, placed when the section's break is ({@see endSection()}).
+            [$outer, $this->unrepresented, $outerAt, $this->notedAt] = [$this->unrepresented, [], $this->notedAt, []];
             $next = $this->parsePage($sectPr) ?? [];
-            $notes = array_splice($this->unrepresented, $mark);
+            $notes = $this->unrepresented;
+            [$this->unrepresented, $this->notedAt] = [$outer, $outerAt];
+            unset($outer, $outerAt); // no second copy: appending to one is then a copy of it all
             $knownPaper = $this->paperKnown($sectPr);
 
             $change = self::pageChange($current, $next, $knownPaper);
@@ -518,18 +529,21 @@ final class DocxReader
             $dropped = $this->parseColumns($sectPr)['dropped'];
             if ($type === 'continuous' && !$reshaped) {
                 // On the same page: the columns change, and nothing else can.
-                $break = ['start' => 'continuous'] + array_intersect_key($change, ['columns' => true]);
+                $next = array_intersect_key($next, ['columns' => true]) + array_diff_key($current, ['columns' => true]);
                 $dropped += array_diff_key($change, ['columns' => true]) !== [] ? 1 : 0;
-                unset($current['columns']);
-                if (isset($next['columns'])) {
-                    $current['columns'] = $next['columns'];
-                }
+                $break = ['start' => 'continuous'];
             } else {
-                $break = $change;
                 $dropped += $type === null || in_array($type, ['nextPage', 'continuous'], true) ? 0 : 1;
                 $next = $knownPaper ? $next : self::withSize($next, $current);
-                $current = $next;
+                $break = [];
             }
+            // The page the model has can be narrower than the section's own.
+            $dropped += self::fitColumns($next);
+            $break += self::pageChange($current, $next, $knownPaper);
+            if (isset($break['start'])) {
+                $break = array_intersect_key($break, ['start' => true, 'columns' => true]);
+            }
+            $current = $next;
             $dropped += $this->restarts($sectPr, true) ? 1 : 0;
             $dropped += $knownPaper ? 0 : 1;
 
@@ -620,6 +634,31 @@ final class DocxReader
         }
 
         return $page;
+    }
+
+    /**
+     * A page's columns made to fit the page as the model holds it, which is not
+     * always the file's: a paper size with no name here, or margins a continuous
+     * section cannot change, are not kept. 1 when they had to change, else 0.
+     *
+     * @param  array<string, mixed>  $page
+     */
+    private static function fitColumns(array &$page): int
+    {
+        if (!isset($page['columns'])) {
+            return 0;
+        }
+        $fitted = Schema::fitColumns($page['columns'], Schema::textTwips(['page' => $page]));
+        if ($fitted === $page['columns']) {
+            return 0;
+        }
+        if (Schema::columnCount($fitted) > 1) {
+            $page['columns'] = $fitted;
+        } else {
+            unset($page['columns']);
+        }
+
+        return 1;
     }
 
     /** What the first section asks for that the model cannot hold. */
@@ -776,8 +815,8 @@ final class DocxReader
         if ($pgSz === null) {
             return true;
         }
-        $w = is_numeric($this->wAttr($pgSz, 'w')) ? (int) $this->wAttr($pgSz, 'w') : 12240;
-        $h = is_numeric($this->wAttr($pgSz, 'h')) ? (int) $this->wAttr($pgSz, 'h') : 15840;
+        $w = $this->twips($pgSz, 'w', 12240);
+        $h = $this->twips($pgSz, 'h', 15840);
         if ($this->wAttr($pgSz, 'orient') === 'landscape') {
             [$w, $h] = [$h, $w];
         }
@@ -806,10 +845,10 @@ final class DocxReader
         $this->sectionColumns = $plan['columns'];
         $at = '/blocks/' . count($blocks);
         foreach ($plan['notes'] as $note) {
-            $this->unrepresented[] = ['where' => $at . $note['where'], 'kind' => $note['kind'], 'count' => $note['count']];
+            $this->report(['where' => $at . $note['where'], 'kind' => $note['kind'], 'count' => $note['count']]);
         }
         if ($plan['dropped'] > 0) {
-            $this->unrepresented[] = ['where' => $at, 'kind' => 'layout-not-preserved', 'count' => $plan['dropped']];
+            $this->report(['where' => $at, 'kind' => 'layout-not-preserved', 'count' => $plan['dropped']]);
         }
         if ($plan['break'] !== null) {
             $blocks[] = ['type' => 'pageBreak', 'page' => $plan['break']];
@@ -823,10 +862,10 @@ final class DocxReader
             return 9360;
         }
         $pgSz = $this->firstChildByName($sectPr, 'pgSz');
-        $w = $pgSz !== null && is_numeric($this->wAttr($pgSz, 'w')) ? (int) $this->wAttr($pgSz, 'w') : 12240;
+        $w = $this->twips($pgSz, 'w', 12240);
         $pgMar = $this->firstChildByName($sectPr, 'pgMar');
-        $left = $pgMar !== null && is_numeric($this->wAttr($pgMar, 'left')) ? (int) $this->wAttr($pgMar, 'left') : 1440;
-        $right = $pgMar !== null && is_numeric($this->wAttr($pgMar, 'right')) ? (int) $this->wAttr($pgMar, 'right') : 1440;
+        $left = $this->twips($pgMar, 'left', 1440);
+        $right = $this->twips($pgMar, 'right', 1440);
 
         return max(1, $w - $left - $right);
     }
@@ -843,8 +882,8 @@ final class DocxReader
         $out += $this->parsePageDecoration($sectPr, $document);
 
         $pgSz = $this->firstChildByName($sectPr, 'pgSz');
-        $w = $pgSz !== null && is_numeric($this->wAttr($pgSz, 'w')) ? (int) $this->wAttr($pgSz, 'w') : 12240;
-        $h = $pgSz !== null && is_numeric($this->wAttr($pgSz, 'h')) ? (int) $this->wAttr($pgSz, 'h') : 15840;
+        $w = $this->twips($pgSz, 'w', 12240);
+        $h = $this->twips($pgSz, 'h', 15840);
         if ($pgSz !== null && $this->wAttr($pgSz, 'orient') === 'landscape') {
             $out['orientation'] = 'landscape';
             [$w, $h] = [$h, $w];
@@ -863,10 +902,12 @@ final class DocxReader
             // so a document read before the distances were read reads the same.
             // Schema::pageMargins() fills the defaults back in for a viewer.
             foreach ([...self::BOX_EDGES, 'header', 'footer'] as $side) {
-                $value = $this->wAttr($pgMar, $side);
-                $default = $side === 'header' || $side === 'footer' ? 720 : 1440;
-                if (is_numeric($value) && (int) $value !== $default) {
-                    $margins[$side] = self::points((float) $value);
+                $value = self::number($this->wAttr($pgMar, $side));
+                $distance = $side === 'header' || $side === 'footer';
+                if ($value !== null && $distance && $value < 0) {
+                    $this->noteShapeAt('/page', 'layout-not-preserved'); // a distance from the paper's edge
+                } elseif ($value !== null && (int) $value !== ($distance ? 720 : 1440)) {
+                    $margins[$side] = self::points($value);
                 }
             }
         }
@@ -944,11 +985,16 @@ final class DocxReader
 
         $width = ($style === 'double' ? 3 : 1) * $first['sz'] / 8;
         if ($this->wAttr($borders, 'offsetFrom') === 'text') {
-            $pgMar = $this->firstChildByName($sectPr, 'pgMar');
-            $top = $pgMar !== null && is_numeric($this->wAttr($pgMar, 'top')) ? (float) $this->wAttr($pgMar, 'top') : 1440;
+            $top = $this->twips($this->firstChildByName($sectPr, 'pgMar'), 'top', 1440);
             $inset = $top / 20 - $first['space'] - $width;
         } else {
             $inset = (float) $first['space'];
+        }
+        if (2 * (max($inset, 0) + $width) >= 595) {
+            // No room inside it, on the narrowest page the model has (A4).
+            $this->noteShapeAt('/page', 'layout-not-preserved');
+
+            return $out;
         }
         $num = static fn (float $v): float|int => round($v, 2) == (int) round($v, 2) ? (int) round($v, 2) : round($v, 2);
 
@@ -1198,8 +1244,9 @@ final class DocxReader
         // unasked, as every other optional field in a read document is.
         $rPr = $firstRun !== null ? $this->firstChildByName($firstRun, 'rPr') : null;
         $sz = $rPr !== null ? $this->firstChildByName($rPr, 'sz') : null;
-        if ($sz !== null && is_numeric($this->wAttr($sz, 'val')) && (int) $this->wAttr($sz, 'val') !== 18) {
-            $band['size'] = ((int) $this->wAttr($sz, 'val')) / 2;
+        $half = $sz !== null ? (int) self::number($this->wAttr($sz, 'val')) : 0;
+        if ($half > 0 && $half !== 18) {
+            $band['size'] = $half / 2;
         }
         $color = $rPr !== null ? $this->firstChildByName($rPr, 'color') : null;
         $hex = $color !== null ? strtoupper((string) $this->wAttr($color, 'val')) : null;
@@ -1285,7 +1332,7 @@ final class DocxReader
     {
         foreach (['image' => $images, 'nested-block' => $blocks, 'chart' => $charts] as $what => $count) {
             if ($count > 0) {
-                $this->unrepresented[] = ['where' => '/page/' . $kind, 'kind' => $what, 'count' => $count];
+                $this->report(['where' => '/page/' . $kind, 'kind' => $what, 'count' => $count]);
             }
         }
     }
@@ -1382,10 +1429,9 @@ final class DocxReader
             $out['defaultFont'] = $ascii;
         }
         $sz = $this->firstChildByName($rPr, 'sz');
-        $val = $sz !== null ? $this->wAttr($sz, 'val') : null;
-        if (is_numeric($val) && (int) $val !== 22) {
-            $size = ((float) $val) / 2;
-            $out['defaultSize'] = $size == (int) $size ? (int) $size : $size;
+        $val = $sz !== null ? self::number($this->wAttr($sz, 'val')) : null;
+        if ($val !== null && $val > 0 && (int) $val !== 22) {
+            $out['defaultSize'] = self::tidy($val / 2);
         }
 
         return $out;
@@ -1592,7 +1638,8 @@ final class DocxReader
         if ($kind === 'moveFrom' || $kind === 'moveTo') {
             $open = $this->openMoves[$kind === 'moveFrom' ? 'from' : 'to'];
             if ($open !== []) {
-                $entry['name'] = (string) end($open); // the innermost range; none, and it stands alone
+                // The innermost range; none, and it stands alone. Not end(): it copies the list.
+                $entry['name'] = $open[array_key_last($open)];
             }
         }
         $slot = [$kind, $entry];
@@ -1662,7 +1709,9 @@ final class DocxReader
             return null;
         }
         $old = $this->firstChildByName($change, 'rPr');
+        $lost = $this->loseInto(0);
         $props = $old !== null ? $this->parseRunProperties($old) : [];
+        $lost = $this->loseInto($lost);
         $from = [];
         foreach (Revisions::RUN_FORMAT_KEYS as $key) {
             if (in_array($key, ['bold', 'italic', 'underline', 'strike', 'code', 'smallCaps'], true) ? !empty($props[$key]) : isset($props[$key])) {
@@ -1670,7 +1719,25 @@ final class DocxReader
             }
         }
 
-        return $this->revisionEntry($change) + ['from' => $from];
+        return $this->revisionEntry($change) + ['from' => $this->soundFrom($from, $lost)];
+    }
+
+    /**
+     * Old formatting without what the model's `from` does not take (a negative
+     * indent, a font name with control characters). One change is counted when any
+     * went, here or as it was read (`$lost`).
+     *
+     * @param  array<string, mixed>  $from
+     * @return array<string, mixed>
+     */
+    private function soundFrom(array $from, ?int $lost): array
+    {
+        $sound = array_filter($from, static fn (mixed $value, string $key): bool => Revisions::fromValueOk($key, $value), ARRAY_FILTER_USE_BOTH);
+        if (count($sound) < count($from) || $lost > 0) {
+            $this->revUnkept++;
+        }
+
+        return $sound;
     }
 
     /**
@@ -1716,7 +1783,9 @@ final class DocxReader
             if ($align !== null) {
                 $from['align'] = $align;
             }
-            $rev['format'] = $this->revisionEntry($change) + ['from' => $from + $this->parseParagraphProperties($old)];
+            $lost = $this->loseInto(0);
+            $from += $this->parseParagraphProperties($old);
+            $rev['format'] = $this->revisionEntry($change) + ['from' => $this->soundFrom($from, $this->loseInto($lost))];
         }
 
         return $rev === [] ? null : $rev;
@@ -1842,7 +1911,7 @@ final class DocxReader
             [$this->revArrival, $this->revDeparture, $this->runFormat, $this->openMoves] = [null, null, null, ['from' => [], 'to' => []]];
             $this->inFootnote = true;
             try {
-                $this->footnoteCache[$id] = $this->parseBlockContainer($this->footnoteNodes[$id]);
+                $this->footnoteCache[$id] = $this->withoutRefusedInFootnote($this->parseBlockContainer($this->footnoteNodes[$id]));
             } finally {
                 $this->rels = $rels;
                 $this->inFootnote = false;
@@ -1852,6 +1921,36 @@ final class DocxReader
         $blocks = $this->footnoteCache[$id];
 
         return $blocks === [] ? null : ['text' => '', 'footnote' => ['blocks' => $blocks]];
+    }
+
+    /**
+     * A footnote's blocks without what a footnote cannot hold, at any depth (a page
+     * break, a chart): each counted.
+     *
+     * @param  list<array<string, mixed>>  $blocks
+     * @return list<array<string, mixed>>
+     */
+    private function withoutRefusedInFootnote(array $blocks): array
+    {
+        $out = [];
+        foreach ($blocks as $block) {
+            if (in_array($block['type'], Schema::FOOTNOTE_REFUSED_TYPES, true)) {
+                $this->noteShape($block['type'] === 'chart' ? 'chart' : 'layout-not-preserved');
+
+                continue;
+            }
+            if ($block['type'] === 'quote') {
+                $block['blocks'] = $this->withoutRefusedInFootnote($block['blocks']);
+            }
+            foreach ($block['type'] === 'table' ? $block['rows'] : [] as $r => $row) {
+                foreach ($row['cells'] as $c => $cell) {
+                    $block['rows'][$r]['cells'][$c]['blocks'] = $this->withoutRefusedInFootnote($cell['blocks']);
+                }
+            }
+            $out[] = $block;
+        }
+
+        return $out;
     }
 
     /**
@@ -1987,6 +2086,9 @@ final class DocxReader
         $pendingQuote = [];
 
         $flushList = function () use (&$blocks, &$pendingList): void {
+            if ($this->preserveTrackedChanges) {
+                $pendingList = $this->withoutEmptyDeletedItems($pendingList);
+            }
             if ($pendingList !== []) {
                 $blocks[] = $this->assembleList($pendingList);
                 $pendingList = [];
@@ -2166,6 +2268,11 @@ final class DocxReader
                 }
                 if ($p['revision'] !== null) {
                     $para['revision'] = $p['revision'];
+                }
+                if ($this->preserveTrackedChanges && $p['runs'] === [] && isset($p['revision']['delete'])) {
+                    $this->revUnkept += count($p['revision']); // an empty paragraph accepted away
+
+                    continue;
                 }
                 $pendingQuote[] = $para;
 
@@ -2496,27 +2603,13 @@ final class DocxReader
      */
     private function noteStructure(): void
     {
-        foreach ($this->unrepresented as $k => $note) {
-            if ($note['where'] === '/blocks' && $note['kind'] === 'structure-not-recovered') {
-                $this->unrepresented[$k]['count']++;
-
-                return;
-            }
-        }
-        $this->unrepresented[] = ['where' => '/blocks', 'kind' => 'structure-not-recovered', 'count' => 1];
+        $this->noteShapeAt('/blocks', 'structure-not-recovered');
     }
 
     /** One more column break the model cannot hold where it is: its paragraph is kept, the break counted. */
     private function noteColumnBreak(): void
     {
-        foreach ($this->unrepresented as $k => $note) {
-            if ($note['where'] === '/blocks' && $note['kind'] === 'layout-not-preserved') {
-                $this->unrepresented[$k]['count']++;
-
-                return;
-            }
-        }
-        $this->unrepresented[] = ['where' => '/blocks', 'kind' => 'layout-not-preserved', 'count' => 1];
+        $this->noteShapeAt('/blocks', 'layout-not-preserved');
     }
 
     /** One more of a shape report kind at `/blocks`, or the header or footer being read: counts only, never text. */
@@ -2525,17 +2618,33 @@ final class DocxReader
         $this->noteShapeAt($this->shapeWhere, $kind);
     }
 
-    private function noteShapeAt(string $where, string $kind): void
+    /**
+     * More of a report kind at a place: added to the report already there, found by
+     * `$notedAt` rather than looked for, as there may be one for every section.
+     */
+    private function noteShapeAt(string $where, string $kind, int $count = 1): void
     {
-        foreach ($this->unrepresented as $k => $note) {
-            if ($note['where'] === $where && $note['kind'] === $kind) {
-                $this->unrepresented[$k]['count']++;
-
-                return;
-            }
+        $at = $this->notedAt[$kind . '|' . $where] ?? null;
+        if ($at !== null) {
+            $this->unrepresented[$at]['count'] += $count;
+        } else {
+            $this->report(['where' => $where, 'kind' => $kind, 'count' => $count]);
         }
-        $this->unrepresented[] = ['where' => $where, 'kind' => $kind, 'count' => 1];
     }
+
+    /**
+     * A report of its own, whatever else was reported at its place.
+     *
+     * @param  array{where: string, kind: string, count: int}  $note
+     */
+    private function report(array $note): void
+    {
+        $this->notedAt[$note['kind'] . '|' . $note['where']] ??= count($this->unrepresented);
+        $this->unrepresented[] = $note;
+    }
+
+    /** @var array<string, int> "kind|where" => where its first report is in `$unrepresented` */
+    private array $notedAt = [];
 
     /**
      * A run's children as the reader takes them: each `mc:AlternateContent`
@@ -2899,8 +3008,9 @@ final class DocxReader
                 };
             }
             $outline = $this->firstChildByName($pPr, 'outlineLvl');
-            if ($outline !== null && is_numeric($this->wAttr($outline, 'val'))) {
-                $outlineLvl = (int) $this->wAttr($outline, 'val');
+            $lvl = $outline !== null ? self::number($this->wAttr($outline, 'val')) : null;
+            if ($lvl !== null) {
+                $outlineLvl = (int) max(0, min($lvl, 9));
             }
             $numPrNode = $this->firstChildByName($pPr, 'numPr');
             if ($numPrNode !== null) {
@@ -3010,23 +3120,28 @@ final class DocxReader
         $spacing = $this->firstChildByName($pPr, 'spacing');
         if ($spacing !== null) {
             foreach (['before' => 'spaceBefore', 'after' => 'spaceAfter'] as $attr => $key) {
-                $value = $this->wAttr($spacing, $attr);
-                if (is_numeric($value)) {
-                    $out[$key] = self::points((float) $value);
+                $value = self::number($this->wAttr($spacing, $attr));
+                if ($value !== null) {
+                    $out[$key] = self::points($value);
                 }
             }
-            $line = $this->wAttr($spacing, 'line');
-            if (is_numeric($line) && $this->wAttr($spacing, 'lineRule') === 'auto') {
-                $out['lineHeight'] = round(((float) $line) / 240, 3);
+            $line = self::number($this->wAttr($spacing, 'line'));
+            if ($line !== null && $this->wAttr($spacing, 'lineRule') === 'auto') {
+                $line = round($line / 240, 3);
+                if ($line > 0) {
+                    $out['lineHeight'] = $line;
+                } else {
+                    $this->lose();
+                }
             }
         }
 
         $ind = $this->firstChildByName($pPr, 'ind');
         if ($ind !== null) {
             foreach (['left' => 'indentLeft', 'right' => 'indentRight'] as $attr => $key) {
-                $value = $this->wAttr($ind, $attr);
-                if (is_numeric($value)) {
-                    $out[$key] = self::points((float) $value);
+                $value = self::number($this->wAttr($ind, $attr));
+                if ($value !== null) {
+                    $out[$key] = self::points($value);
                 }
             }
         }
@@ -3038,9 +3153,9 @@ final class DocxReader
 
         $shd = $this->firstChildByName($pPr, 'shd');
         if ($shd !== null) {
-            $fill = $this->wAttr($shd, 'fill');
-            if (is_string($fill) && preg_match('/^[0-9A-Fa-f]{6}$/D', $fill) === 1) {
-                $out['shading'] = '#' . strtoupper($fill);
+            $fill = $this->hex($this->wAttr($shd, 'fill'));
+            if ($fill !== null) {
+                $out['shading'] = $fill;
             }
         }
 
@@ -3071,6 +3186,52 @@ final class DocxReader
     }
 
     /**
+     * Formatting values lost while old properties (a change's `from`) are read:
+     * there they are the change's loss, not the document's. Null anywhere else.
+     */
+    private ?int $lost = null;
+
+    /** Count losses from here into `$count` (null: report each one); returns the count so far. */
+    private function loseInto(?int $count): ?int
+    {
+        [$was, $this->lost] = [$this->lost, $count];
+
+        return $was;
+    }
+
+    /** A formatting value the model does not take (an unknown border style, a size of 0): left out, and counted. */
+    private function lose(): void
+    {
+        if ($this->lost !== null) {
+            $this->lost++;
+        } else {
+            $this->noteShape('format-approximated');
+        }
+    }
+
+    /** A `w:color` or `w:fill` as #RRGGBB; null for none or `auto`, and for anything else, which is lost. */
+    private function hex(?string $value): ?string
+    {
+        if ($value === null || $value === '' || strcasecmp($value, 'auto') === 0) {
+            return null;
+        }
+        if (preg_match('/^[0-9A-Fa-f]{6}$/D', $value) === 1) {
+            return '#' . strtoupper($value);
+        }
+        $this->lose();
+
+        return null;
+    }
+
+    /** An attribute as a whole number of twips no page, margin or column comes near the end of. */
+    private function twips(?DOMElement $el, string $name, int $default): int
+    {
+        $value = $el !== null ? self::number($this->wAttr($el, $name)) : null;
+
+        return $value !== null ? (int) max(-1e7, min(1e7, $value)) : $default;
+    }
+
+    /**
      * One border edge back into the model.
      *
      * Defaults are NOT surfaced: `style` only when it is not `single`,
@@ -3091,7 +3252,7 @@ final class DocxReader
         }
         $out = [];
         if (!in_array($val, Schema::BORDER_STYLES, true)) {
-            $this->noteShape('format-approximated'); // thick, wave, triple ...: a single line instead
+            $this->lose(); // thick, wave, triple ...: a single line instead
         } elseif ($val !== 'single') {
             $out['style'] = $val;
         }
@@ -3100,11 +3261,13 @@ final class DocxReader
             $width = round($sz / 8, 3);
             if ($width > 0) {
                 $out['width'] = self::tidy($width);
+            } else {
+                $this->lose();
             }
         }
-        $color = $this->wAttr($edge, 'color');
-        if (is_string($color) && preg_match('/^[0-9A-Fa-f]{6}$/D', $color) === 1) {
-            $out['color'] = '#' . strtoupper($color);
+        $color = $this->hex($this->wAttr($edge, 'color'));
+        if ($color !== null) {
+            $out['color'] = $color;
         }
 
         return $out;
@@ -3146,9 +3309,9 @@ final class DocxReader
             if ($node === null) {
                 continue;
             }
-            $w = $this->wAttr($node, 'w');
-            if (is_numeric($w)) {
-                $out[$side] = self::points((float) $w);
+            $w = self::number($this->wAttr($node, 'w'));
+            if ($w !== null) {
+                $out[$side] = self::points($w);
             }
         }
 
@@ -3199,14 +3362,7 @@ final class DocxReader
                     if (!$this->inBand) {
                         // In body text an allow-listed field is a field run, its
                         // cached result the text; any other keeps its text.
-                        $inner = array_values(array_filter(
-                            $this->parseInlineContainer($node, $link, $state),
-                            static fn (array $r): bool => !isset($r['__bookmark']) && is_string($r['text'] ?? null),
-                        ));
-                        $run = $inner[0] ?? ['text' => ''];
-                        unset($run[self::COLUMN_MARK]);
-                        $run['text'] = implode('', array_column($inner, 'text'));
-                        $runs[] = $run + ['field' => $token];
+                        array_push($runs, ...$this->simpleField($this->parseInlineContainer($node, $link, $state), $token));
                         $state['seenText'] = true;
 
                         break;
@@ -3288,6 +3444,62 @@ final class DocxReader
     }
 
     /**
+     * A body `w:fldSimple` as the field run its result is, with the first run's
+     * formatting and every run's comments; then what a field cannot hold, as runs
+     * of their own (a footnote mark). Text deleted from the result is dropped and
+     * counted unless the whole result is deleted: it must never read as live.
+     *
+     * @param  list<array<string, mixed>>  $inner
+     * @return list<array<string, mixed>>
+     */
+    private function simpleField(array $inner, string $token): array
+    {
+        $result = $after = $gone = $arrivals = $comments = [];
+        foreach ($inner as $k => $run) {
+            if (isset($run['__bookmark'])) {
+                continue;
+            }
+            if (array_key_exists('footnote', $run)) {
+                $after[$k] = $run;
+
+                continue;
+            }
+            $departure = $run['revision']['delete'] ?? $run['revision']['moveFrom'] ?? null;
+            if ($departure !== null) {
+                $gone[$departure['id']] = $run;
+            } else {
+                $result[] = $run;
+                $arrivals[$run['revision']['insert']['id'] ?? $run['revision']['moveTo']['id'] ?? ''] = true;
+            }
+        }
+        if ($result === [] && $gone !== []) {
+            // All of it deleted: one deleted run per piece, which is no longer a field.
+            return [...array_values(array_diff_key(array_filter($inner, static fn (array $r): bool => isset($r['revision'])), $after)), ...array_values($after)];
+        }
+        $this->revUnkept += count($gone);
+        $revision = $this->preserving() ? $this->currentRevision(false) : [];
+        $run = $result[0] ?? ['text' => ''] + ($revision !== [] ? ['revision' => $revision] : []);
+        unset($run[self::COLUMN_MARK]);
+        $run['text'] = implode('', array_column($result, 'text'));
+        foreach ($result as $piece) {
+            $comments += array_flip($piece['comments'] ?? []);
+        }
+        if ($comments !== []) {
+            $run['comments'] = array_keys($comments);
+        }
+        if (count($arrivals) > 1) {
+            unset($run['revision']['insert'], $run['revision']['moveTo']); // only part of the result was inserted
+            unset($arrivals['']);
+            $this->revUnkept += count($arrivals);
+            if (($run['revision'] ?? null) === []) {
+                unset($run['revision']);
+            }
+        }
+
+        return [$run + ['field' => $token], ...array_values($after)];
+    }
+
+    /**
      * One w:r as model runs: usually one, none when it carries no text, and a
      * footnote run where it holds a `w:footnoteReference` (with the text either
      * side of it as runs of their own).
@@ -3325,7 +3537,7 @@ final class DocxReader
                         $text = '';
                     }
                     if ($done['field'] !== null) {
-                        $out[] = $this->runFrom($done['text'], $done['props'] ?? $props, $link, $state) + ['field' => $done['field']];
+                        $out[] = $this->fieldRun($done, $props, $link, $state);
                     }
                 }
 
@@ -3343,8 +3555,11 @@ final class DocxReader
                         break; // an instruction's own text, not the document's
                     }
                     if (is_int($capture)) {
-                        $state['fields'][$capture]['text'] .= $node->textContent;
+                        $state['fields'][$capture][$deleted ? 'deleted' : 'text'] .= $node->textContent;
                         $state['fields'][$capture]['props'] ??= $props;
+                        if (!$this->inFootnote && !$this->inTextBox) {
+                            $state['fields'][$capture]['comments'] += array_flip($this->comments?->idsFor($r) ?? []);
+                        }
 
                         break;
                     }
@@ -3560,7 +3775,7 @@ final class DocxReader
      * PAGE) is the instruction's, never text. Null while nothing ends.
      *
      * @param  array<string, mixed>  $state
-     * @return array{field: ?string, text: string, props: ?array<string, mixed>}|null
+     * @return array<string, mixed>|null
      */
     private function bodyField(DOMElement $node, array &$state): ?array
     {
@@ -3581,7 +3796,7 @@ final class DocxReader
 
                 return null;
             }
-            $state['fields'][] = ['instr' => '', 'separated' => false, 'token' => null, 'text' => '', 'props' => null];
+            $state['fields'][] = ['instr' => '', 'separated' => false, 'token' => null, 'text' => '', 'deleted' => '', 'props' => null, 'comments' => []];
 
             return null;
         }
@@ -3610,16 +3825,45 @@ final class DocxReader
             $field = array_pop($state['fields']);
             $parent = array_key_last($state['fields']);
             if ($field['token'] !== null) {
-                return ['field' => $field['token'], 'text' => $field['text'], 'props' => $field['props']];
+                return ['field' => $field['token']] + $field;
             }
             if ($parent !== null) {
                 return null;
             }
 
-            return ['field' => null, 'text' => '', 'props' => null];
+            return ['field' => null];
         }
 
         return null;
+    }
+
+    /**
+     * A complex field that has ended, as its run: its result, with the comments of
+     * every piece of it. Text deleted from the result is dropped and counted,
+     * unless there is nothing else: then the run is the deletion.
+     *
+     * @param  array<string, mixed>  $done
+     * @param  array<string, mixed>  $props  the run properties at the field's end
+     * @param  array<string, mixed>  $state
+     * @return array<string, mixed>
+     */
+    private function fieldRun(array $done, array $props, ?string $link, array &$state): array
+    {
+        $gone = $this->revDeparture !== null && $done['text'] === '';
+        $run = $this->runFrom($gone ? $done['deleted'] : $done['text'], $done['props'] ?? $props, $link, $state);
+        if (!$gone && ($done['deleted'] !== '' || $this->revDeparture !== null)) {
+            $this->revUnkept++;
+            unset($run['revision']['delete'], $run['revision']['moveFrom']);
+            if (($run['revision'] ?? null) === []) {
+                unset($run['revision']);
+            }
+        }
+        $comments = array_flip($run['comments'] ?? []) + $done['comments'];
+        if ($comments !== []) {
+            $run['comments'] = array_keys($comments);
+        }
+
+        return $run + ['field' => $done['field']];
     }
 
     /**
@@ -3709,8 +3953,9 @@ final class DocxReader
 
                     break;
                 case 'color':
-                    if (is_string($val) && preg_match('/^[0-9A-Fa-f]{6}$/D', $val) === 1) {
-                        $props['color'] = '#' . strtoupper($val);
+                    $color = $this->hex($val);
+                    if ($color !== null) {
+                        $props['color'] = $color;
                     }
 
                     break;
@@ -3721,9 +3966,9 @@ final class DocxReader
 
                     break;
                 case 'shd':
-                    $fill = $this->wAttr($node, 'fill');
-                    if (is_string($fill) && preg_match('/^[0-9A-Fa-f]{6}$/D', $fill) === 1 && strcasecmp($fill, 'auto') !== 0) {
-                        $props['highlight'] = '#' . strtoupper($fill);
+                    $fill = $this->hex($this->wAttr($node, 'fill'));
+                    if ($fill !== null) {
+                        $props['highlight'] = $fill;
                     }
 
                     break;
@@ -3740,16 +3985,20 @@ final class DocxReader
 
                     break;
                 case 'sz':
-                    if (is_numeric($val)) {
-                        $props['size'] = ((float) $val) / 2;
+                    $half = self::number($val);
+                    if ($half !== null && $half > 0) {
+                        $props['size'] = $half / 2;
+                    } elseif ($half !== null) {
+                        $this->lose();
                     }
 
                     break;
                 case 'spacing':
                     // Tracking of zero is the writer's "absent", so a zero
                     // here would be a property nobody asked for.
-                    if (is_numeric($val) && (float) $val != 0.0) {
-                        $props['letterSpacing'] = ((float) $val) / 20;
+                    $twentieths = self::number($val);
+                    if ($twentieths !== null && $twentieths != 0.0) {
+                        $props['letterSpacing'] = $twentieths / 20;
                     }
 
                     break;
@@ -3810,10 +4059,9 @@ final class DocxReader
             }
             $last = $merged !== [] ? count($merged) - 1 : null;
             if ($last !== null && !$isNote && !array_key_exists('footnote', $merged[$last]) && !array_key_exists('field', $merged[$last])) {
-                $a = $merged[$last];
-                $b = $run;
-                $aProps = $a;
-                $bProps = $b;
+                // No other copy of the growing text is held, so appending is in place.
+                $aProps = $merged[$last];
+                $bProps = $run;
                 unset($aProps['text'], $bProps['text']);
                 if ($aProps == $bProps) {
                     $merged[$last]['text'] .= $run['text'];
@@ -3855,7 +4103,7 @@ final class DocxReader
         if ($tblGrid !== null) {
             foreach ($tblGrid->childNodes as $col) {
                 if ($col instanceof DOMElement && $col->localName === 'gridCol') {
-                    $grid[] = (int) ($this->wAttr($col, 'w') ?? 0);
+                    $grid[] = $this->twips($col, 'w', 0);
                 }
             }
         }
@@ -3863,10 +4111,12 @@ final class DocxReader
         if ($tblPr !== null) {
             $tblW = $this->firstChildByName($tblPr, 'tblW');
             if ($tblW !== null && $this->wAttr($tblW, 'type') === 'pct') {
-                $w = $this->wAttr($tblW, 'w');
-                if (is_numeric($w)) {
-                    $pct = round(((float) $w) / 50, 2);
-                    $table['width'] = $pct == (int) $pct ? (int) $pct : $pct;
+                $pct = self::number($this->wAttr($tblW, 'w'));
+                $pct = $pct !== null ? round($pct / 50, 2) : null;
+                if ($pct !== null && $pct > 0 && $pct <= 100) {
+                    $table['width'] = self::tidy($pct);
+                } elseif ($pct !== null) {
+                    $this->lose(); // wider than the text column, or nothing: as wide as the column
                 }
             }
             $jc = $this->firstChildByName($tblPr, 'jc');
@@ -3888,7 +4138,9 @@ final class DocxReader
         // computes, not tested for exact equality, so a three-column table
         // whose width does not divide by three is still recognised as equal.
         $total = array_sum($grid);
-        if ($grid !== [] && $total > 0 && $grid !== DocxWriter::splitColumnsFor($total, count($grid))) {
+        if ($grid !== [] && min($grid) < 0) {
+            $this->lose(); // a column of negative width: the columns are equal
+        } elseif ($grid !== [] && $total > 0 && $grid !== DocxWriter::splitColumnsFor($total, count($grid))) {
             $table['widths'] = array_map(
                 static function (int $w) use ($total): float|int {
                     $pct = round(($w / $total) * 100, 2);
@@ -3936,13 +4188,12 @@ final class DocxReader
                     $cell = ['blocks' => $this->parseBlockContainer($tc, false, $insideQuote)];
                     if ($tcPr !== null) {
                         $shd = $this->firstChildByName($tcPr, 'shd');
-                        $fill = $shd !== null ? $this->wAttr($shd, 'fill') : null;
+                        $fill = $shd !== null ? $this->hex($this->wAttr($shd, 'fill')) : null;
                         // A header row's grey came FROM `header`, so it is
                         // attributable and not surfaced. Any other fill is the
                         // author's.
-                        if (is_string($fill) && preg_match('/^[0-9A-Fa-f]{6}$/D', $fill) === 1
-                            && !($header && strcasecmp($fill, self::HEADER_FILL) === 0)) {
-                            $cell['shading'] = '#' . strtoupper($fill);
+                        if ($fill !== null && !($header && $fill === '#' . self::HEADER_FILL)) {
+                            $cell['shading'] = $fill;
                         }
                         $cellBorders = $this->parseBorders($this->firstChildByName($tcPr, 'tcBorders'), self::BOX_EDGES);
                         if ($cellBorders !== null) {
@@ -4104,10 +4355,10 @@ final class DocxReader
             $cx = (int) $extent->getAttribute('cx');
             $cy = (int) $extent->getAttribute('cy');
             if ($cx > 0) {
-                $image['widthPx'] = (int) round($cx / 9525);
+                $image['widthPx'] = max(1, (int) round($cx / 9525));
             }
             if ($cy > 0) {
-                $image['heightPx'] = (int) round($cy / 9525);
+                $image['heightPx'] = max(1, (int) round($cy / 9525));
             }
         }
 
@@ -4158,8 +4409,8 @@ final class DocxReader
         $cy = $extent !== null ? (int) $extent->getAttribute('cy') : 0;
         $column = $this->contentWidth * 635;
         if ($cx > 0 && $cy > 0 && !($cx === $column && $cy === (int) round($column * \LastWord\Helpers\Chart::DEFAULT_ASPECT))) {
-            $block['widthPx'] = (int) round($cx / 9525);
-            $block['heightPx'] = (int) round($cy / 9525);
+            $block['widthPx'] = max(1, (int) round($cx / 9525));
+            $block['heightPx'] = max(1, (int) round($cy / 9525));
         }
         if ($read['numberFormat'] !== null) {
             $block['numberFormat'] = $read['numberFormat'];
@@ -4174,6 +4425,28 @@ final class DocxReader
     }
 
     // ─── Lists ───────────────────────────────────────────────────────────
+
+    /**
+     * Items with nothing in them whose mark is deleted, gone: what accepting the
+     * deletion does, as an empty item cannot carry it. One with nested items
+     * keeps its place, and loses the change later ({@see Revisions::fromRead()}).
+     *
+     * @param  list<array<string, mixed>>  $entries
+     * @return list<array<string, mixed>>
+     */
+    private function withoutEmptyDeletedItems(array $entries): array
+    {
+        $out = [];
+        foreach ($entries as $k => $entry) {
+            if ($entry['runs'] === [] && isset($entry['revision']['delete']) && ($entries[$k + 1]['ilvl'] ?? 0) <= $entry['ilvl']) {
+                $this->revUnkept += count($entry['revision']);
+            } else {
+                $out[] = $entry;
+            }
+        }
+
+        return $out;
+    }
 
     /**
      * Assemble a flat run of numbered paragraphs into the nested list model.

@@ -83,7 +83,7 @@ it('never lets a file\'s border style become markup when a tracked change is rea
 
     expect(Agent::validate($read))->toBe([])
         ->and($read['blocks'][0]['revision']['format']['from'])->toBe(['borders' => ['top' => ['width' => 1, 'color' => '#FF0000']]])
-        ->and($read['unrepresented'])->toBe([['where' => '/blocks', 'kind' => 'format-approximated', 'count' => 1]]);
+        ->and($read['unrepresented'])->toBe([['where' => '/blocks', 'kind' => 'tracked-change', 'count' => 1]]);
     $xml = Package::parts(Agent::toBytes($read))['word/document.xml'];
     expect($xml)->not->toContain('INCLUDEPICTURE')->not->toContain('fldChar');
 });

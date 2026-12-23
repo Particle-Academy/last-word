@@ -596,7 +596,8 @@ final class Revisions
         return null;
     }
 
-    private static function fromValueOk(string $key, mixed $value): bool
+    /** Whether a value is one a format revision's `from` takes for this key. */
+    public static function fromValueOk(string $key, mixed $value): bool
     {
         $number = is_int($value) || is_float($value) && is_finite($value);
 
@@ -949,9 +950,12 @@ final class Revisions
             foreach ($runs as $j => $run) {
                 if (is_array($run) && is_array($run['footnote'] ?? null) && is_array($run['footnote']['blocks'] ?? null) && array_is_list($run['footnote']['blocks'])) {
                     $runs[$j]['footnote']['blocks'] = self::kept(self::acceptList($run['footnote']['blocks']));
+                    if ($runs[$j]['footnote']['blocks'] === [] && $run['footnote']['blocks'] !== []) {
+                        unset($runs[$j]); // nothing of the footnote is left, so neither is its mark
+                    }
                 }
             }
-            $owner['runs'] = $runs;
+            $owner['runs'] = array_values($runs);
         }
         if (array_key_exists('revision', $owner)) {
             if (is_array($owner['revision']) && array_key_exists('delete', $owner['revision'])) {
@@ -1160,6 +1164,10 @@ final class Revisions
      * document after it is read, so ids and move names can be judged across
      * paragraphs. Nothing here drops text a revision carries.
      *
+     *  - A run or a paragraph with no text cannot carry a revision: it is
+     *    accepted ({@see withoutEmptyRevisions()}).
+     *  - Text that arrived (inserted, or moved here) and was then moved away is
+     *    deleted instead: moved-away text can carry nothing else.
      *  - A move whose source or destination is missing, broken up, or in a
      *    footnote becomes what it is on its own: moved-away text a deletion,
      *    moved-here text an insertion. A move on a footnote mark likewise.
@@ -1178,6 +1186,8 @@ final class Revisions
      */
     public static function fromRead(array $doc, int &$unkept): array
     {
+        $doc = self::withoutEmptyRevisions($doc, $unkept);
+
         // 1. Moves: which names have a sound source and destination.
         $moves = [];
         $ordinal = 0;
@@ -1194,7 +1204,8 @@ final class Revisions
                 $moves[$name] ??= ['from' => null, 'to' => null, 'ok' => true, 'text' => ['from' => hash_init('sha256'), 'to' => hash_init('sha256')]];
                 hash_update($moves[$name]['text'][$dir], is_string($run['text'] ?? null) ? $run['text'] : '');
                 $last = $moves[$name][$dir];
-                if ($where !== 'body' || array_key_exists('footnote', $run) || ($last !== null && $last !== $ordinal - 1)) {
+                if ($where !== 'body' || array_key_exists('footnote', $run) || ($last !== null && $last !== $ordinal - 1)
+                    || ($kind === 'moveFrom' && (isset($run['revision']['insert']) || isset($run['revision']['moveTo'])))) {
                     $moves[$name]['ok'] = false;
                 }
                 $moves[$name][$dir] = $ordinal;
@@ -1231,6 +1242,7 @@ final class Revisions
         $canon = [];      // temp id => [canonical id, owner, index, link, arrival temp]
         $nameMap = [];    // file name => model name
         $names = [];      // model names in use
+        $moveNumber = 0;  // the last move1, move2 ... tried
         $total = 0;
         $over = [];
         $unkeptFields = 0;
@@ -1291,7 +1303,7 @@ final class Revisions
 
                 return $owner;
             },
-            static function (array $run, string $path, string $where, string $ownerPath, int $index) use ($assign, $order, &$over, &$nameMap, &$names, &$unkeptFields): array {
+            static function (array $run, string $path, string $where, string $ownerPath, int $index) use ($assign, $order, &$over, &$nameMap, &$names, &$moveNumber, &$unkeptFields): array {
                 if (!is_array($run['revision'] ?? null)) {
                     return $run;
                 }
@@ -1318,8 +1330,9 @@ final class Revisions
                         $file = $entry['name'];
                         if (!isset($nameMap[$file])) {
                             $model = self::isId($file) && !isset($names[$file]) ? $file : null;
-                            for ($n = 1; $model === null; $n++) {
-                                $model = isset($names['move' . $n]) ? null : 'move' . $n;
+                            while ($model === null) {
+                                $moveNumber++; // never tried twice: a name once taken stays taken
+                                $model = isset($names['move' . $moveNumber]) ? null : 'move' . $moveNumber;
                             }
                             $nameMap[$file] = $model;
                             $names[$model] = true;
@@ -1360,7 +1373,62 @@ final class Revisions
 
                 return $owner;
             }, null);
+            $doc = self::withoutEmptyRevisions($doc, $unkept);
         }
+
+        return $doc;
+    }
+
+    /**
+     * Revisions on what has no text, accepted: an empty run deleted or moved away
+     * goes, unless it is a bookmark or a comment's point; any other empty run, and
+     * an empty paragraph, heading or item, stays without its revision. Each
+     * revision nothing carries any more is counted.
+     *
+     * @param  array<string, mixed>  $doc
+     * @return array<string, mixed>
+     */
+    private static function withoutEmptyRevisions(array $doc, int &$unkept): array
+    {
+        $dropped = [];
+        $kept = [];
+        $owners = 0;
+        $doc = self::map($doc, static function (array $owner) use (&$dropped, &$kept, &$owners): array {
+            if (is_array($owner['runs'] ?? null) && array_is_list($owner['runs'])) {
+                $runs = [];
+                $changed = false;
+                foreach ($owner['runs'] as $run) {
+                    if (!is_array($run) || !is_array($run['revision'] ?? null)) {
+                        $runs[] = $run;
+
+                        continue;
+                    }
+                    if (($run['text'] ?? null) !== '' || array_key_exists('footnote', $run)) {
+                        self::collect($run['revision'], $kept);
+                        $runs[] = $run;
+
+                        continue;
+                    }
+                    self::collect($run['revision'], $dropped);
+                    $changed = true;
+                    $gone = isset($run['revision']['delete']) || isset($run['revision']['moveFrom']);
+                    unset($run['revision']);
+                    if (!$gone || isset($run['bookmark']) || isset($run['comments'])) {
+                        $runs[] = $run;
+                    }
+                }
+                if ($changed) {
+                    $owner['runs'] = $runs;
+                }
+            }
+            if (is_array($owner['revision'] ?? null) && self::ownerText($owner) === '') {
+                $owners += count($owner['revision']);
+                unset($owner['revision']);
+            }
+
+            return $owner;
+        }, null);
+        $unkept += $owners + count(array_diff_key($dropped, $kept));
 
         return $doc;
     }

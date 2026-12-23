@@ -871,7 +871,7 @@ final class Validator
         if ($value === null) {
             return;
         }
-        if (!is_int($value) && !is_float($value)) {
+        if (!Schema::isFiniteNumber($value)) {
             $errors[] = self::error($path, "{$label} must be a number of points");
 
             return;

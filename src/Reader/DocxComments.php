@@ -9,6 +9,7 @@ use DOMElement;
 use LastWord\Archive\PartXml;
 use LastWord\Archive\SourceArchive;
 use LastWord\Schema\Comments;
+use LastWord\Schema\RunWalk;
 use SplObjectStorage;
 
 /**
@@ -246,6 +247,71 @@ final class DocxComments
         }
 
         return $ids !== [] ? $ids : null;
+    }
+
+    /**
+     * The document with every range whole. An anchor is recorded as a run is read,
+     * and some runs are made elsewhere (a bookmark, another comment's point) or
+     * never reach the model (a code block's, a title's). So, over the runs the
+     * document ended up with: a comment covers everything from the first run that
+     * names it to the last, and one no run names is not anchored. Past
+     * {@see Comments::MAX_PER_RUN} on one run, the later comments are dropped.
+     *
+     * @param  array<string, mixed>  $doc
+     * @return array<string, mixed>
+     */
+    public function settle(array $doc): array
+    {
+        $first = $last = [];
+        $n = 0;
+        foreach (RunWalk::all($doc) as ['run' => $run, 'where' => $where]) {
+            if ($where !== 'body') {
+                continue;
+            }
+            foreach ($run['comments'] ?? [] as $id) {
+                $pos = (int) substr($id, 1) - 1;
+                $first[$pos] ??= $n;
+                $last[$pos] = $n;
+            }
+            $n++;
+        }
+        ksort($first);
+        $openAt = [];
+        foreach ($first as $pos => $i) {
+            $openAt[$i][] = $pos;
+        }
+        $this->anchored = [];
+        $open = [];
+        $n = 0;
+
+        return RunWalk::map($doc, function (array $run, string $path, string $where) use (&$open, &$n, $openAt, $last): array {
+            if ($where !== 'body') {
+                return $run;
+            }
+            foreach ($openAt[$n] ?? [] as $pos) {
+                if (count($open) < Comments::MAX_PER_RUN) {
+                    $open[$pos] = $last[$pos];
+                    $this->anchored[$pos] = true;
+                }
+            }
+            $positions = array_keys($open);
+            sort($positions);
+            $ids = array_map(static fn (int $pos): string => 'c' . ($pos + 1), $positions);
+            if ($ids === []) {
+                unset($run['comments']);
+            } elseif (($run['comments'] ?? null) !== $ids) {
+                $rev = $run['revision'] ?? null;
+                unset($run['revision']);
+                $run['comments'] = $ids;
+                if ($rev !== null) {
+                    $run['revision'] = $rev; // always the run's last key
+                }
+            }
+            $open = array_filter($open, static fn (int $end): bool => $end > $n);
+            $n++;
+
+            return $run;
+        });
     }
 
     /**
