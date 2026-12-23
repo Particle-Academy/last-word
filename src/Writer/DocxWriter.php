@@ -122,6 +122,12 @@ final class DocxWriter
     /** Relationships beyond styles(rId1) + numbering(rId2), keyed by rId. */
     private array $rels = [];
 
+    /** @var array<array-key, string> The relationship id of each link target in the part being written. */
+    private array $linkIds = [];
+
+    /** @var array<array-key, string> The same, for the footnotes part. */
+    private array $footnoteLinkIds = [];
+
     /** Media files queued for the archive, keyed by archive path: each distinct image once. */
     private array $mediaFiles = [];
 
@@ -401,6 +407,8 @@ final class DocxWriter
     public function toBytes(array $doc): string
     {
         $this->rels = [];
+        $this->linkIds = [];
+        $this->footnoteLinkIds = [];
         $this->mediaFiles = [];
         $this->imageFiles = [];
         $this->mediaPaths = [];
@@ -652,8 +660,9 @@ final class DocxWriter
      */
     private function blocksBandXml(string $name, string $kind, array $blocks): string
     {
-        [$rels, $counter] = [$this->rels, $this->relCounter];
+        [$rels, $counter, $linkIds] = [$this->rels, $this->relCounter, $this->linkIds];
         $this->rels = [];
+        $this->linkIds = [];
         $this->relCounter = 0;
         $this->inBand = true;
         try {
@@ -661,7 +670,7 @@ final class DocxWriter
         } finally {
             $this->bandRels[$name] = $this->rels;
             $this->inBand = false;
-            [$this->rels, $this->relCounter] = [$rels, $counter];
+            [$this->rels, $this->relCounter, $this->linkIds] = [$rels, $counter, $linkIds];
         }
         // A block container must end in a paragraph, as a table cell must.
         if (!str_ends_with($content, '</w:p>') && !str_ends_with($content, '<w:p/>')) {
@@ -1386,14 +1395,14 @@ final class DocxWriter
             return '';
         }
 
-        [$rels, $counter] = [$this->rels, $this->relCounter];
-        [$this->rels, $this->relCounter] = [$this->footnoteRels, $this->footnoteRelCounter];
+        [$rels, $counter, $linkIds] = [$this->rels, $this->relCounter, $this->linkIds];
+        [$this->rels, $this->relCounter, $this->linkIds] = [$this->footnoteRels, $this->footnoteRelCounter, $this->footnoteLinkIds];
         $this->inFootnote = true;
         try {
             $content = $this->renderBlocks($blocks, 'FootnoteText');
         } finally {
-            [$this->footnoteRels, $this->footnoteRelCounter] = [$this->rels, $this->relCounter];
-            [$this->rels, $this->relCounter] = [$rels, $counter];
+            [$this->footnoteRels, $this->footnoteRelCounter, $this->footnoteLinkIds] = [$this->rels, $this->relCounter, $this->linkIds];
+            [$this->rels, $this->relCounter, $this->linkIds] = [$rels, $counter, $linkIds];
             $this->inFootnote = false;
         }
         if ($content === '') {
@@ -2167,9 +2176,7 @@ final class DocxWriter
                 $anchor = $this->bookmarkNames[strtolower(substr($link, 1))] ?? substr($link, 1);
                 $runXml = '<w:hyperlink w:anchor="' . Xml::attr($anchor) . '" w:history="1">' . $runXml . '</w:hyperlink>';
             } elseif (is_string($link) && $link !== '') {
-                $rId = 'rId' . ++$this->relCounter;
-                $this->rels[$rId] = ['type' => 'hyperlink', 'target' => $link];
-                $runXml = '<w:hyperlink r:id="' . $rId . '">' . $runXml . '</w:hyperlink>';
+                $runXml = '<w:hyperlink r:id="' . $this->linkId($link) . '">' . $runXml . '</w:hyperlink>';
             }
             // A bookmark spans its run, link and all; an empty run makes it a point.
             // Body only: validation refuses one in a header, a footer or a footnote.
@@ -2896,10 +2903,19 @@ final class DocxWriter
 
             return '<w:hyperlink w:anchor="' . Xml::attr($anchor) . '" w:history="1">' . $xml . '</w:hyperlink>';
         }
-        $rId = 'rId' . ++$this->relCounter;
-        $this->rels[$rId] = ['type' => 'hyperlink', 'target' => $link];
+        return '<w:hyperlink r:id="' . $this->linkId($link) . '">' . $xml . '</w:hyperlink>';
+    }
 
-        return '<w:hyperlink r:id="' . $rId . '">' . $xml . '</w:hyperlink>';
+    /** The relationship a link target has in the part being written: one each, however many runs link to it. */
+    private function linkId(string $target): string
+    {
+        if (!isset($this->linkIds[$target])) {
+            $rId = 'rId' . ++$this->relCounter;
+            $this->rels[$rId] = ['type' => 'hyperlink', 'target' => $target];
+            $this->linkIds[$target] = $rId;
+        }
+
+        return $this->linkIds[$target];
     }
 
     /** @param  array<string, mixed>  $entry */

@@ -360,3 +360,36 @@ it('finds a section number in header text of any shape', function (string $text)
 
     expect($headers)->toHaveCount(3);
 })->with(['Section {section}', 'data: {section}']);
+
+it('writes a link target once in each part, however many runs link to it', function (): void {
+    $link = 'https://example.com/' . str_repeat('a', 50000);
+    $runs = [];
+    for ($i = 0; $i < 200; $i++) {
+        $runs[] = ['text' => 'a', 'bold' => $i % 2 === 0, 'link' => $link];
+        if ($i % 50 === 0) {
+            $runs[] = ['text' => '', 'footnote' => ['blocks' => [['type' => 'paragraph', 'runs' => [['text' => 'n', 'link' => $link]]]]]];
+        }
+    }
+    $runs[] = ['text' => 'other', 'link' => 'https://example.org/'];
+    $doc = ['page' => ['header' => ['blocks' => [['type' => 'paragraph', 'runs' => [['text' => 'x', 'link' => $link], ['text' => 'y', 'bold' => true, 'link' => $link]]]]]], 'blocks' => [['type' => 'paragraph', 'runs' => $runs]]];
+    expect(Agent::validate($doc))->toBe([]);
+    $bytes = Agent::toBytes($doc);
+    $parts = Package::parts($bytes);
+    Package::assertConsistent($parts);
+
+    $seen = 0;
+    foreach ($parts as $name => $xml) {
+        if (str_ends_with($name, '.rels') && str_contains($xml, $link)) {
+            $seen++;
+            expect(substr_count($xml, $link))->toBe(1);
+        }
+    }
+    expect($seen)->toBe(3)
+        ->and(substr_count($parts['word/_rels/document.xml.rels'], 'relationships/hyperlink"'))->toBe(2);
+
+    $read = Agent::read($bytes);
+    $links = array_count_values(array_filter(array_column($read['blocks'][0]['runs'], 'link')));
+    expect($links['https://example.org/'])->toBe(1)
+        ->and(array_keys($links))->toBe([$link, 'https://example.org/'])
+        ->and(array_unique(array_column($read['page']['header']['blocks'][0]['runs'], 'link')))->toBe([$link]);
+});
