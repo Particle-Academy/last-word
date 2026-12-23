@@ -10,6 +10,9 @@
 
 - **Characters XML cannot hold no longer make a file unreadable.** U+0000 to U+001F (but for tab and line breaks), U+FFFE and U+FFFF are dropped from every text and attribute as it is written. Bytes that are not UTF-8 become U+FFFD; before, the whole text was written empty. **Consumer action:** none.
 - **A border style the model does not have reads as a single line.** `thick`, `wave`, `triple` and the rest came back as they were and failed `validate()`. Each is now counted in `unrepresented` as `format-approximated`. A border width of 0 or less is dropped too. **Consumer action:** none.
+- **The default read no longer invents a tracked change.** A paragraph whose mark was moved away, in a file with no other deletion, came back carrying a deletion by "Unknown" and was not joined to the next paragraph; saving wrote that deletion into the file. A deleted mark more than 64 levels deep did the same. Both are now joined. **Consumer action:** none.
+- **Deleted text more than 64 levels deep no longer shows.** `toMarkdown()`, `toPortable()` and `describe()` accept tracked changes at every depth. `validate()` also checks tracked changes, comments, bookmarks and internal links at every depth. **Consumer action:** none, unless a document nested that deep holds an invalid one: it is now refused.
+- **A deleted paragraph mark joins the empty paragraph after it, not the one after that.** "one" with a deleted mark, an empty paragraph, then "two" read as "onetwo"; it now reads as "one" and "two". With `preserveTrackedChanges` that empty paragraph is kept in the model (`runs: []`), so accepting later gives the same. **Consumer action:** none.
 - **A colour with a line break after it is refused.** `"#FF0000\n"` used to pass `validate()`. **Consumer action:** none, unless you send one.
 
 ## [0.22.0] - 2026-12-22

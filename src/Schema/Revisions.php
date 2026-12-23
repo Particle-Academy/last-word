@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace LastWord\Schema;
 
-use LastWord\Exchange\Portable;
-
 /**
  * Word tracked changes (revisions) in the model: what each one looks like, the
  * rules the validator holds them to, and the read-side normalisation that
@@ -226,8 +224,8 @@ final class Revisions
      * item) passed to `$onOwner` and every run to `$onRun`, in reading order: an
      * owner before its runs, a footnote's owners right after the run that carries
      * it, then the page's bands. `where` is `body`, `footnote` or `band`; `kind`
-     * is `paragraph`, `heading` or `item`. Nesting deeper than
-     * {@see Portable::MAX_DEPTH} is not walked, as the validator's other checks.
+     * is `paragraph`, `heading` or `item`. Every depth is walked: a change the walk
+     * left out would be written, or shown, unchecked.
      *
      * @param  array<string, mixed>  $doc
      * @param  null|callable(array<string, mixed>, string, string, string): array<string, mixed>  $onOwner  (owner, path, where, kind) => owner
@@ -238,7 +236,7 @@ final class Revisions
     {
         $walker = new self($onOwner, $onRun);
         if (is_array($doc['blocks'] ?? null) && array_is_list($doc['blocks'])) {
-            $doc['blocks'] = $walker->blocks($doc['blocks'], 'blocks', 'body', 0);
+            $doc['blocks'] = $walker->blocks($doc['blocks'], 'blocks', 'body');
         }
         if (is_array($doc['page'] ?? null)) {
             $doc['page'] = $walker->page($doc['page'], 'page');
@@ -268,7 +266,7 @@ final class Revisions
         foreach (Schema::PAGE_BANDS as $kind) {
             $band = $page[$kind] ?? null;
             if (is_array($band) && is_array($band['blocks'] ?? null) && array_is_list($band['blocks'])) {
-                $page[$kind]['blocks'] = $this->blocks($band['blocks'], "{$at}.{$kind}.blocks", 'band', 0);
+                $page[$kind]['blocks'] = $this->blocks($band['blocks'], "{$at}.{$kind}.blocks", 'band');
             }
         }
 
@@ -279,11 +277,8 @@ final class Revisions
      * @param  list<mixed>  $blocks
      * @return list<mixed>
      */
-    private function blocks(array $blocks, string $path, string $where, int $depth): array
+    private function blocks(array $blocks, string $path, string $where): array
     {
-        if ($depth > Portable::MAX_DEPTH) {
-            return $blocks;
-        }
         foreach ($blocks as $i => $block) {
             if (!is_array($block)) {
                 continue;
@@ -291,16 +286,16 @@ final class Revisions
             $at = "{$path}[{$i}]";
             $type = $block['type'] ?? null;
             if ($type === 'heading' || $type === 'paragraph') {
-                $block = $this->owner($block, $at, $where, $type, $depth);
+                $block = $this->owner($block, $at, $where, $type);
             } elseif ($type === 'list' && is_array($block['items'] ?? null) && array_is_list($block['items'])) {
-                $block['items'] = $this->items($block['items'], "{$at}.items", $where, $depth);
+                $block['items'] = $this->items($block['items'], "{$at}.items", $where);
             } elseif ($type === 'quote' && is_array($block['blocks'] ?? null) && array_is_list($block['blocks'])) {
-                $block['blocks'] = $this->blocks($block['blocks'], "{$at}.blocks", $where, $depth + 1);
+                $block['blocks'] = $this->blocks($block['blocks'], "{$at}.blocks", $where);
             } elseif ($type === 'table') {
                 foreach (is_array($block['rows'] ?? null) ? $block['rows'] : [] as $r => $row) {
                     foreach (is_array($row) && is_array($row['cells'] ?? null) ? $row['cells'] : [] as $c => $cell) {
                         if (is_array($cell) && is_array($cell['blocks'] ?? null) && array_is_list($cell['blocks'])) {
-                            $block['rows'][$r]['cells'][$c]['blocks'] = $this->blocks($cell['blocks'], "{$at}.rows[{$r}].cells[{$c}].blocks", $where, $depth + 1);
+                            $block['rows'][$r]['cells'][$c]['blocks'] = $this->blocks($cell['blocks'], "{$at}.rows[{$r}].cells[{$c}].blocks", $where);
                         }
                     }
                 }
@@ -317,19 +312,16 @@ final class Revisions
      * @param  list<mixed>  $items
      * @return list<mixed>
      */
-    private function items(array $items, string $path, string $where, int $depth): array
+    private function items(array $items, string $path, string $where): array
     {
-        if ($depth > Portable::MAX_DEPTH) {
-            return $items;
-        }
         foreach ($items as $i => $item) {
             if (!is_array($item)) {
                 continue;
             }
             $at = "{$path}[{$i}]";
-            $item = $this->owner($item, $at, $where, 'item', $depth);
+            $item = $this->owner($item, $at, $where, 'item');
             if (is_array($item['children'] ?? null) && array_is_list($item['children'])) {
-                $item['children'] = $this->items($item['children'], "{$at}.children", $where, $depth + 1);
+                $item['children'] = $this->items($item['children'], "{$at}.children", $where);
             }
             $items[$i] = $item;
         }
@@ -341,7 +333,7 @@ final class Revisions
      * @param  array<string, mixed>  $owner
      * @return array<string, mixed>
      */
-    private function owner(array $owner, string $at, string $where, string $kind, int $depth): array
+    private function owner(array $owner, string $at, string $where, string $kind): array
     {
         if ($this->onOwner !== null) {
             $owner = ($this->onOwner)($owner, $at, $where, $kind);
@@ -358,7 +350,7 @@ final class Revisions
                 $run = ($this->onRun)($run, $runPath, $where, $at, $j);
             }
             if (is_array($run['footnote'] ?? null) && is_array($run['footnote']['blocks'] ?? null) && array_is_list($run['footnote']['blocks'])) {
-                $run['footnote']['blocks'] = $this->blocks($run['footnote']['blocks'], "{$runPath}.footnote.blocks", $where === 'body' ? 'footnote' : $where, $depth + 1);
+                $run['footnote']['blocks'] = $this->blocks($run['footnote']['blocks'], "{$runPath}.footnote.blocks", $where === 'body' ? 'footnote' : $where);
             }
             $owner['runs'][$j] = $run;
         }
@@ -806,7 +798,7 @@ final class Revisions
             $counts[$i] = count($ids);
         }
 
-        return [self::acceptList($blocks, 0), $counts];
+        return [self::acceptList($blocks), $counts];
     }
 
     /**
@@ -822,6 +814,12 @@ final class Revisions
         return [$blocks[0], $counts[0]];
     }
 
+    /**
+     * Set by the .docx reader on an empty paragraph it kept only because the one
+     * before it has a deleted mark: gone again when nothing joins it.
+     */
+    public const JOIN_TARGET = "\0lastword:join-target";
+
     /** Set on an owner whose mark is deleted, while a list of blocks is being accepted. */
     private const MARK_GONE = "\0lastword:mark-deleted";
 
@@ -829,14 +827,11 @@ final class Revisions
      * @param  array<int, mixed>  $blocks
      * @return array<int, mixed>
      */
-    private static function acceptList(array $blocks, int $depth): array
+    private static function acceptList(array $blocks): array
     {
-        if ($depth > Portable::MAX_DEPTH) {
-            return $blocks;
-        }
         foreach ($blocks as $i => $block) {
             if (is_array($block)) {
-                $blocks[$i] = self::acceptOne($block, $depth);
+                $blocks[$i] = self::acceptOne($block);
             }
         }
         $keys = array_keys($blocks);
@@ -891,6 +886,14 @@ final class Revisions
                 }
             }
         }
+        foreach ($blocks as $i => $block) {
+            if (isset($block[self::JOIN_TARGET])) {
+                unset($blocks[$i][self::JOIN_TARGET]);
+                if ($blocks[$i]['runs'] === []) {
+                    $blocks[$i] = null; // nothing joined it: the empty paragraph it was
+                }
+            }
+        }
 
         return $blocks;
     }
@@ -899,21 +902,21 @@ final class Revisions
      * @param  array<string, mixed>  $block
      * @return array<string, mixed>
      */
-    private static function acceptOne(array $block, int $depth): array
+    private static function acceptOne(array $block): array
     {
         switch ($block['type'] ?? null) {
             case 'paragraph':
             case 'heading':
-                return self::acceptOwner($block, $depth);
+                return self::acceptOwner($block);
             case 'list':
                 if (is_array($block['items'] ?? null) && array_is_list($block['items'])) {
-                    $block['items'] = self::acceptItems($block['items'], $depth, true);
+                    $block['items'] = self::acceptItems($block['items'], true);
                 }
 
                 return $block;
             case 'quote':
                 if (is_array($block['blocks'] ?? null) && array_is_list($block['blocks'])) {
-                    $block['blocks'] = self::kept(self::acceptList($block['blocks'], $depth + 1));
+                    $block['blocks'] = self::kept(self::acceptList($block['blocks']));
                 }
 
                 return $block;
@@ -921,7 +924,7 @@ final class Revisions
                 foreach (is_array($block['rows'] ?? null) ? $block['rows'] : [] as $r => $row) {
                     foreach (is_array($row) && is_array($row['cells'] ?? null) ? $row['cells'] : [] as $c => $cell) {
                         if (is_array($cell) && is_array($cell['blocks'] ?? null) && array_is_list($cell['blocks'])) {
-                            $block['rows'][$r]['cells'][$c]['blocks'] = self::kept(self::acceptList($cell['blocks'], $depth + 1));
+                            $block['rows'][$r]['cells'][$c]['blocks'] = self::kept(self::acceptList($cell['blocks']));
                         }
                     }
                 }
@@ -939,13 +942,13 @@ final class Revisions
      * @param  array<string, mixed>  $owner
      * @return array<string, mixed>
      */
-    private static function acceptOwner(array $owner, int $depth): array
+    private static function acceptOwner(array $owner): array
     {
         if (is_array($owner['runs'] ?? null) && array_is_list($owner['runs'])) {
             $runs = self::acceptRuns($owner['runs']);
             foreach ($runs as $j => $run) {
                 if (is_array($run) && is_array($run['footnote'] ?? null) && is_array($run['footnote']['blocks'] ?? null) && array_is_list($run['footnote']['blocks'])) {
-                    $runs[$j]['footnote']['blocks'] = self::kept(self::acceptList($run['footnote']['blocks'], $depth + 1));
+                    $runs[$j]['footnote']['blocks'] = self::kept(self::acceptList($run['footnote']['blocks']));
                 }
             }
             $owner['runs'] = $runs;
@@ -968,18 +971,15 @@ final class Revisions
      * @param  list<mixed>  $items
      * @return list<mixed>
      */
-    private static function acceptItems(array $items, int $depth, bool $top): array
+    private static function acceptItems(array $items, bool $top): array
     {
-        if ($depth > Portable::MAX_DEPTH) {
-            return $items;
-        }
         foreach ($items as $k => $item) {
             if (!is_array($item)) {
                 continue;
             }
-            $item = self::acceptOwner($item, $depth);
+            $item = self::acceptOwner($item);
             if (is_array($item['children'] ?? null) && array_is_list($item['children'])) {
-                $item['children'] = self::acceptItems($item['children'], $depth + 1, false);
+                $item['children'] = self::acceptItems($item['children'], false);
                 if ($item['children'] === []) {
                     unset($item['children']);
                 }

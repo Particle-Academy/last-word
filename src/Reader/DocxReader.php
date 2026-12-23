@@ -251,6 +251,12 @@ final class DocxReader
     /** Revision markup in the body and footnotes not kept as it was: accepted, or changed to fit. */
     private int $revUnkept = 0;
 
+    /**
+     * Without `preserveTrackedChanges`: a paragraph read so far carries its deleted
+     * (or moved away) mark, so the blocks must be accepted before they are the model.
+     */
+    private bool $markCarried = false;
+
     /** Inside a text box's content: no bookmark, comment, footnote or tracked change is read into the model there. */
     private bool $inTextBox = false;
 
@@ -313,6 +319,7 @@ final class DocxReader
         $this->runFormat = null;
         $this->revSeq = 0;
         $this->revUnkept = 0;
+        $this->markCarried = false;
         $this->openMoves = ['from' => [], 'to' => []];
         $this->inTextBox = false;
         $this->shapeCount = 0;
@@ -368,7 +375,7 @@ final class DocxReader
             $doc[$key] = $value;
         }
 
-        if (!$this->preserveTrackedChanges && $this->trackedChanges['deletions'] > 0) {
+        if ($this->markCarried) {
             // Accepting a deleted paragraph mark joins it to the next paragraph, as Word does.
             $blocks = array_values(array_filter(Revisions::acceptBlocks($blocks)[0], static fn (mixed $b): bool => $b !== null));
         }
@@ -2246,6 +2253,16 @@ final class DocxReader
                 $blocks[] = $para + $p['props'] + $revision;
             } elseif (!$hasText && $p['images'] === [] && $p['bottomBorder']) {
                 $blocks[] = ['type' => 'hr'];
+            } elseif ($p['images'] === [] && !isset($p['revision']['delete']) && self::markDeletedBefore($blocks)) {
+                // An empty paragraph is read as nothing, except where the one before
+                // it has a deleted mark: accepting that joins it to THIS paragraph,
+                // which is where the joined text ends. Dropped, the join would run on
+                // into the next one.
+                $para = $level !== null ? ['type' => 'heading', 'level' => $level, 'runs' => []] : ['type' => 'paragraph', 'runs' => []];
+                if ($p['align'] !== null) {
+                    $para['align'] = $p['align'];
+                }
+                $blocks[] = $para + $p['props'] + ($this->preserveTrackedChanges ? [] : [Revisions::JOIN_TARGET => true]);
             }
 
             foreach ($p['images'] as $image) {
@@ -2263,6 +2280,25 @@ final class DocxReader
         }
 
         return $blocks;
+    }
+
+    /**
+     * Whether the last block ends in a paragraph whose mark is deleted: it joins
+     * the paragraph after it once the change is accepted.
+     *
+     * @param  list<array<string, mixed>>  $blocks
+     */
+    private static function markDeletedBefore(array $blocks): bool
+    {
+        $last = $blocks !== [] ? $blocks[count($blocks) - 1] : [];
+        if (($last['type'] ?? null) === 'list') {
+            $last = $last['items'][count($last['items']) - 1];
+            if (isset($last['children'])) {
+                return false; // keeps its place: {@see Revisions::acceptBlocks()}
+            }
+        }
+
+        return isset($last['revision']['delete']);
     }
 
     /**
@@ -2911,6 +2947,7 @@ final class DocxReader
         if ($revision === null && !$this->preserveTrackedChanges && !$this->inBand && !$this->inTextBox && $this->markDeleted($pPr)) {
             // The default read accepts a deleted paragraph mark too: carried this far,
             // then joined to the next paragraph once the document is read.
+            $this->markCarried = true;
             $revision = ['delete' => ['id' => 'accepted', 'author' => Revisions::UNKNOWN_AUTHOR]];
         }
         $runs = $this->parseInlineContainer($p, null, $state);

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace LastWord\Schema;
 
-use LastWord\Exchange\Portable;
 
 /**
  * Every run of a document, wherever it sits, with the path the validator
@@ -14,8 +13,7 @@ use LastWord\Exchange\Portable;
  * neither can be judged one run at a time.
  *
  * Order: the body's blocks in order (a footnote's runs where its mark is, a
- * break's bands where the break is), then the page's bands. Nesting deeper than
- * {@see Portable::MAX_DEPTH} is not walked, as the band and footnote checks.
+ * break's bands where the break is), then the page's bands. Every depth is walked.
  */
 final class RunWalk
 {
@@ -29,7 +27,7 @@ final class RunWalk
     public static function map(array $doc, callable $fn): array
     {
         if (is_array($doc['blocks'] ?? null) && array_is_list($doc['blocks'])) {
-            $doc['blocks'] = self::blocks($doc['blocks'], 'blocks', 'body', $fn, 0);
+            $doc['blocks'] = self::blocks($doc['blocks'], 'blocks', 'body', $fn);
         }
         if (is_array($doc['page'] ?? null)) {
             $doc['page'] = self::page($doc['page'], 'page', $fn);
@@ -65,7 +63,7 @@ final class RunWalk
         foreach (Schema::PAGE_BANDS as $kind) {
             $band = $page[$kind] ?? null;
             if (is_array($band) && is_array($band['blocks'] ?? null) && array_is_list($band['blocks'])) {
-                $page[$kind]['blocks'] = self::blocks($band['blocks'], "{$at}.{$kind}.blocks", 'band', $fn, 0);
+                $page[$kind]['blocks'] = self::blocks($band['blocks'], "{$at}.{$kind}.blocks", 'band', $fn);
             }
         }
 
@@ -76,11 +74,8 @@ final class RunWalk
      * @param  list<mixed>  $blocks
      * @return list<mixed>
      */
-    private static function blocks(array $blocks, string $path, string $where, callable $fn, int $depth): array
+    private static function blocks(array $blocks, string $path, string $where, callable $fn): array
     {
-        if ($depth > Portable::MAX_DEPTH) {
-            return $blocks;
-        }
         foreach ($blocks as $i => $block) {
             if (!is_array($block)) {
                 continue;
@@ -89,18 +84,18 @@ final class RunWalk
             switch ($block['type'] ?? null) {
                 case 'heading':
                 case 'paragraph':
-                    $block = self::owner($block, $at, $where, $fn, $depth);
+                    $block = self::owner($block, $at, $where, $fn);
 
                     break;
                 case 'list':
                     if (is_array($block['items'] ?? null) && array_is_list($block['items'])) {
-                        $block['items'] = self::items($block['items'], "{$at}.items", $where, $fn, $depth);
+                        $block['items'] = self::items($block['items'], "{$at}.items", $where, $fn);
                     }
 
                     break;
                 case 'quote':
                     if (is_array($block['blocks'] ?? null) && array_is_list($block['blocks'])) {
-                        $block['blocks'] = self::blocks($block['blocks'], "{$at}.blocks", $where, $fn, $depth + 1);
+                        $block['blocks'] = self::blocks($block['blocks'], "{$at}.blocks", $where, $fn);
                     }
 
                     break;
@@ -108,7 +103,7 @@ final class RunWalk
                     foreach (is_array($block['rows'] ?? null) ? $block['rows'] : [] as $r => $row) {
                         foreach (is_array($row) && is_array($row['cells'] ?? null) ? $row['cells'] : [] as $c => $cell) {
                             if (is_array($cell) && is_array($cell['blocks'] ?? null) && array_is_list($cell['blocks'])) {
-                                $block['rows'][$r]['cells'][$c]['blocks'] = self::blocks($cell['blocks'], "{$at}.rows[{$r}].cells[{$c}].blocks", $where, $fn, $depth + 1);
+                                $block['rows'][$r]['cells'][$c]['blocks'] = self::blocks($cell['blocks'], "{$at}.rows[{$r}].cells[{$c}].blocks", $where, $fn);
                             }
                         }
                     }
@@ -117,7 +112,7 @@ final class RunWalk
                 case 'shape':
                     // A text box's runs: `textbox`, which nothing treats as body text.
                     if (is_array($block['blocks'] ?? null) && array_is_list($block['blocks'])) {
-                        $block['blocks'] = self::blocks($block['blocks'], "{$at}.blocks", $where === 'body' ? 'textbox' : $where, $fn, $depth + 1);
+                        $block['blocks'] = self::blocks($block['blocks'], "{$at}.blocks", $where === 'body' ? 'textbox' : $where, $fn);
                     }
 
                     break;
@@ -140,19 +135,16 @@ final class RunWalk
      * @param  list<mixed>  $items
      * @return list<mixed>
      */
-    private static function items(array $items, string $path, string $where, callable $fn, int $depth): array
+    private static function items(array $items, string $path, string $where, callable $fn): array
     {
-        if ($depth > Portable::MAX_DEPTH) {
-            return $items;
-        }
         foreach ($items as $i => $item) {
             if (!is_array($item)) {
                 continue;
             }
             $at = "{$path}[{$i}]";
-            $item = self::owner($item, $at, $where, $fn, $depth);
+            $item = self::owner($item, $at, $where, $fn);
             if (is_array($item['children'] ?? null) && array_is_list($item['children'])) {
-                $item['children'] = self::items($item['children'], "{$at}.children", $where, $fn, $depth + 1);
+                $item['children'] = self::items($item['children'], "{$at}.children", $where, $fn);
             }
             $items[$i] = $item;
         }
@@ -166,7 +158,7 @@ final class RunWalk
      * @param  array<string, mixed>  $owner
      * @return array<string, mixed>
      */
-    private static function owner(array $owner, string $at, string $where, callable $fn, int $depth): array
+    private static function owner(array $owner, string $at, string $where, callable $fn): array
     {
         if (!is_array($owner['runs'] ?? null) || !array_is_list($owner['runs'])) {
             return $owner;
@@ -178,7 +170,7 @@ final class RunWalk
             $runPath = "{$at}.runs[{$j}]";
             $run = $fn($run, $runPath, $where);
             if (is_array($run['footnote'] ?? null) && is_array($run['footnote']['blocks'] ?? null) && array_is_list($run['footnote']['blocks'])) {
-                $run['footnote']['blocks'] = self::blocks($run['footnote']['blocks'], "{$runPath}.footnote.blocks", $where === 'body' ? 'footnote' : $where, $fn, $depth + 1);
+                $run['footnote']['blocks'] = self::blocks($run['footnote']['blocks'], "{$runPath}.footnote.blocks", $where === 'body' ? 'footnote' : $where, $fn);
             }
             $owner['runs'][$j] = $run;
         }
