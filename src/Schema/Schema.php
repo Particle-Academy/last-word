@@ -1163,7 +1163,7 @@ final class Schema
         return [
             'style' => $style,
             'width' => (is_int($width) || is_float($width)) && $width > 0 && is_finite((float) $width) ? (float) $width : 0.5,
-            'color' => is_string($color) && preg_match('/^#[0-9A-Fa-f]{6}$/', $color) === 1 ? $color : '#000000',
+            'color' => is_string($color) && preg_match('/^#[0-9A-Fa-f]{6}$/D', $color) === 1 ? $color : '#000000',
             'inset' => (is_int($inset) || is_float($inset)) && $inset >= 0 && is_finite((float) $inset) ? (float) $inset : self::PAGE_FRAME_INSET,
         ];
     }

@@ -9,6 +9,7 @@ use DOMElement;
 use LastWord\Archive\PartXml;
 use LastWord\Archive\SourceArchive;
 use LastWord\Exceptions\TemplateException;
+use LastWord\Helpers\Xml;
 
 /**
  * A template's SECTION: its running header and footer parts (with their own
@@ -657,6 +658,6 @@ final class TemplateSection
 
     private static function attr(string $value): string
     {
-        return htmlspecialchars($value, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+        return Xml::attr($value);
     }
 }

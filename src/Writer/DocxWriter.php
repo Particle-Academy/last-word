@@ -2308,7 +2308,7 @@ final class DocxWriter
     /** #RRGGBB → RRGGBB, upper-cased. Anything else is null. */
     private static function hex(mixed $value): ?string
     {
-        return is_string($value) && preg_match('/^#([0-9A-Fa-f]{6})$/', $value, $m) === 1
+        return is_string($value) && preg_match('/^#([0-9A-Fa-f]{6})$/D', $value, $m) === 1
             ? strtoupper($m[1])
             : null;
     }
@@ -2332,7 +2332,9 @@ final class DocxWriter
      */
     private static function borderEdgeXml(string $tag, array $border): string
     {
-        $style = is_string($border['style'] ?? null) ? $border['style'] : 'single';
+        // One of the styles the model has, whoever called: validation refuses any
+        // other, and an unvalidated one must not reach the markup.
+        $style = in_array($border['style'] ?? null, Schema::BORDER_STYLES, true) ? $border['style'] : 'single';
         if ($style === 'none') {
             return '<w:' . $tag . ' w:val="nil"/>';
         }

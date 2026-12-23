@@ -259,7 +259,7 @@ final class Validator
             if (isset($band['size']) && (!is_numeric($band['size']) || (float) $band['size'] <= 0)) {
                 $errors[] = self::error("{$at}.{$kind}.size", "page {$kind} size must be a positive number of points");
             }
-            if (isset($band['color']) && (!is_string($band['color']) || preg_match('/^#[0-9A-Fa-f]{6}$/', $band['color']) !== 1)) {
+            if (isset($band['color']) && (!is_string($band['color']) || preg_match('/^#[0-9A-Fa-f]{6}$/D', $band['color']) !== 1)) {
                 $errors[] = self::error("{$at}.{$kind}.color", "page {$kind} color must be #RRGGBB");
             }
         }
@@ -884,7 +884,7 @@ final class Validator
     /** @param  list<array{path: string, message: string}>  $errors */
     private function validateHex(mixed $value, string $path, string $label, array &$errors): void
     {
-        if ($value !== null && (!is_string($value) || preg_match('/^#[0-9A-Fa-f]{6}$/', $value) !== 1)) {
+        if ($value !== null && (!is_string($value) || preg_match('/^#[0-9A-Fa-f]{6}$/D', $value) !== 1)) {
             $errors[] = self::error($path, "{$label} must be a #RRGGBB hex string");
         }
     }
@@ -1139,7 +1139,7 @@ final class Validator
                 $errors[] = self::error("{$runPath}.link", 'run link must be a string URL');
             }
             foreach (['color', 'highlight'] as $colorKey) {
-                if (isset($run[$colorKey]) && (!is_string($run[$colorKey]) || preg_match('/^#[0-9A-Fa-f]{6}$/', $run[$colorKey]) !== 1)) {
+                if (isset($run[$colorKey]) && (!is_string($run[$colorKey]) || preg_match('/^#[0-9A-Fa-f]{6}$/D', $run[$colorKey]) !== 1)) {
                     $errors[] = self::error("{$runPath}.{$colorKey}", "run {$colorKey} must be a #RRGGBB hex string");
                 }
             }

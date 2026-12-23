@@ -239,7 +239,7 @@ final class Chart
     /** `#RRGGBB` as upper-case hex without the '#', or null. */
     public static function hex(mixed $color): ?string
     {
-        return is_string($color) && preg_match('/^#([0-9A-Fa-f]{6})$/', $color, $m) === 1 ? strtoupper($m[1]) : null;
+        return is_string($color) && preg_match('/^#([0-9A-Fa-f]{6})$/D', $color, $m) === 1 ? strtoupper($m[1]) : null;
     }
 
     /**

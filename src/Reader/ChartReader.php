@@ -218,7 +218,7 @@ final class ChartReader
         $clr = $solid !== null ? self::child($solid, 'srgbClr') : null;
         $hex = strtoupper($clr?->getAttribute('val') ?? '');
 
-        return preg_match('/^[0-9A-F]{6}$/', $hex) === 1 ? $hex : null;
+        return preg_match('/^[0-9A-F]{6}$/D', $hex) === 1 ? $hex : null;
     }
 
     /** A title's text: every `a:t` under its rich text, joined. */

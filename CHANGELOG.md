@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Security
+
+- **A border style could put markup into the document.** `revision.format.from.borders` was not checked, and the border style in it was written unescaped. A crafted .docx read with `preserveTrackedChanges` and written back, or a document from an agent, could add a live field (one that fetches a URL) to `document.xml` while `validate()` reported nothing. Those borders now face the rules every other border does, and the writer writes only the styles it has. **Consumer action:** upgrade. A document whose old formatting holds an invalid border is now refused; `validateAndRepair()` drops that border.
+
+### Fixed
+
+- **Characters XML cannot hold no longer make a file unreadable.** U+0000 to U+001F (but for tab and line breaks), U+FFFE and U+FFFF are dropped from every text and attribute as it is written. Bytes that are not UTF-8 become U+FFFD; before, the whole text was written empty. **Consumer action:** none.
+- **A border style the model does not have reads as a single line.** `thick`, `wave`, `triple` and the rest came back as they were and failed `validate()`. Each is now counted in `unrepresented` as `format-approximated`. A border width of 0 or less is dropped too. **Consumer action:** none.
+- **A colour with a line break after it is refused.** `"#FF0000\n"` used to pass `validate()`. **Consumer action:** none, unless you send one.
+
 ## [0.22.0] - 2026-12-22
 
 ### Added

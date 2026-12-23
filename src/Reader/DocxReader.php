@@ -903,7 +903,7 @@ final class DocxReader
         $out = [];
         $bg = $document !== null ? $this->firstChildByName($document, 'background') : null;
         $color = $bg !== null ? $this->wAttr($bg, 'color') : null;
-        if (is_string($color) && preg_match('/^[0-9A-Fa-f]{6}$/', $color) === 1) {
+        if (is_string($color) && preg_match('/^[0-9A-Fa-f]{6}$/D', $color) === 1) {
             $out['background'] = '#' . strtoupper($color);
         }
 
@@ -952,7 +952,7 @@ final class DocxReader
         if (abs($width - 0.5) > 1e-9) {
             $border['width'] = $num($width);
         }
-        if (preg_match('/^[0-9A-F]{6}$/', $first['color']) === 1 && $first['color'] !== '000000') {
+        if (preg_match('/^[0-9A-F]{6}$/D', $first['color']) === 1 && $first['color'] !== '000000') {
             $border['color'] = '#' . $first['color'];
         }
         if (abs($inset - Schema::PAGE_FRAME_INSET) > 1e-9 && $inset >= 0) {
@@ -1196,7 +1196,7 @@ final class DocxReader
         }
         $color = $rPr !== null ? $this->firstChildByName($rPr, 'color') : null;
         $hex = $color !== null ? strtoupper((string) $this->wAttr($color, 'val')) : null;
-        if ($hex !== null && preg_match('/^[0-9A-F]{6}$/', $hex) === 1 && $hex !== '6B7280') {
+        if ($hex !== null && preg_match('/^[0-9A-F]{6}$/D', $hex) === 1 && $hex !== '6B7280') {
             $band['color'] = '#' . $hex;
         }
 
@@ -3002,7 +3002,7 @@ final class DocxReader
         $shd = $this->firstChildByName($pPr, 'shd');
         if ($shd !== null) {
             $fill = $this->wAttr($shd, 'fill');
-            if (is_string($fill) && preg_match('/^[0-9A-Fa-f]{6}$/', $fill) === 1) {
+            if (is_string($fill) && preg_match('/^[0-9A-Fa-f]{6}$/D', $fill) === 1) {
                 $out['shading'] = '#' . strtoupper($fill);
             }
         }
@@ -3018,9 +3018,19 @@ final class DocxReader
     /** Twips → points, kept exact for the halves the writer can emit. */
     private static function points(float $twips): float|int
     {
-        $pt = round($twips / 20, 2);
+        return self::tidy(round($twips / 20, 2));
+    }
 
-        return $pt == (int) $pt ? (int) $pt : $pt;
+    /** An integer when it is one. */
+    private static function tidy(float $value): float|int
+    {
+        return abs($value) < 1e15 && $value == (int) $value ? (int) $value : $value;
+    }
+
+    /** An attribute as a finite number, or null: `1e999` is numeric to PHP and infinite. */
+    private static function number(?string $value): ?float
+    {
+        return is_numeric($value) && is_finite((float) $value) ? (float) $value : null;
     }
 
     /**
@@ -3043,16 +3053,20 @@ final class DocxReader
             return ['style' => 'none'];
         }
         $out = [];
-        if ($val !== 'single') {
+        if (!in_array($val, Schema::BORDER_STYLES, true)) {
+            $this->noteShape('format-approximated'); // thick, wave, triple ...: a single line instead
+        } elseif ($val !== 'single') {
             $out['style'] = $val;
         }
-        $sz = $this->wAttr($edge, 'sz');
-        if (is_numeric($sz)) {
-            $width = round(((float) $sz) / 8, 3);
-            $out['width'] = $width == (int) $width ? (int) $width : $width;
+        $sz = self::number($this->wAttr($edge, 'sz'));
+        if ($sz !== null) {
+            $width = round($sz / 8, 3);
+            if ($width > 0) {
+                $out['width'] = self::tidy($width);
+            }
         }
         $color = $this->wAttr($edge, 'color');
-        if (is_string($color) && preg_match('/^[0-9A-Fa-f]{6}$/', $color) === 1) {
+        if (is_string($color) && preg_match('/^[0-9A-Fa-f]{6}$/D', $color) === 1) {
             $out['color'] = '#' . strtoupper($color);
         }
 
@@ -3658,7 +3672,7 @@ final class DocxReader
 
                     break;
                 case 'color':
-                    if (is_string($val) && preg_match('/^[0-9A-Fa-f]{6}$/', $val) === 1) {
+                    if (is_string($val) && preg_match('/^[0-9A-Fa-f]{6}$/D', $val) === 1) {
                         $props['color'] = '#' . strtoupper($val);
                     }
 
@@ -3671,7 +3685,7 @@ final class DocxReader
                     break;
                 case 'shd':
                     $fill = $this->wAttr($node, 'fill');
-                    if (is_string($fill) && preg_match('/^[0-9A-Fa-f]{6}$/', $fill) === 1 && strcasecmp($fill, 'auto') !== 0) {
+                    if (is_string($fill) && preg_match('/^[0-9A-Fa-f]{6}$/D', $fill) === 1 && strcasecmp($fill, 'auto') !== 0) {
                         $props['highlight'] = '#' . strtoupper($fill);
                     }
 
@@ -3889,7 +3903,7 @@ final class DocxReader
                         // A header row's grey came FROM `header`, so it is
                         // attributable and not surfaced. Any other fill is the
                         // author's.
-                        if (is_string($fill) && preg_match('/^[0-9A-Fa-f]{6}$/', $fill) === 1
+                        if (is_string($fill) && preg_match('/^[0-9A-Fa-f]{6}$/D', $fill) === 1
                             && !($header && strcasecmp($fill, self::HEADER_FILL) === 0)) {
                             $cell['shading'] = '#' . strtoupper($fill);
                         }

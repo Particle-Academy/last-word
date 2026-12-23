@@ -864,7 +864,7 @@ final class Repairer
                 }
             }
             foreach (['color', 'highlight'] as $colorKey) {
-                if (isset($run[$colorKey]) && (!is_string($run[$colorKey]) || preg_match('/^#[0-9A-Fa-f]{6}$/', (string) $run[$colorKey]) !== 1)) {
+                if (isset($run[$colorKey]) && (!is_string($run[$colorKey]) || preg_match('/^#[0-9A-Fa-f]{6}$/D', (string) $run[$colorKey]) !== 1)) {
                     unset($run[$colorKey]);
                     $this->note("{$runPath}.{$colorKey}", "dropped invalid {$colorKey}");
                 }

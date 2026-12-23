@@ -616,9 +616,34 @@ final class Revisions
             'letterSpacing', 'spaceAfter' => $number,
             'spaceBefore', 'indentLeft', 'indentRight' => $number && $value >= 0,
             'align' => in_array($value, self::ALIGNMENTS, true),
-            'borders' => is_array($value),
+            'borders' => self::bordersOk($value),
             default => false,
         };
+    }
+
+    /** The rules a paragraph's own `borders` are held to: {@see Validator}. */
+    private static function bordersOk(mixed $borders): bool
+    {
+        if (!is_array($borders)) {
+            return false;
+        }
+        foreach (['top', 'left', 'bottom', 'right'] as $edge) {
+            $border = $borders[$edge] ?? null;
+            if ($border === null) {
+                continue;
+            }
+            if (!is_array($border)) {
+                return false;
+            }
+            $width = $border['width'] ?? 1;
+            if (!in_array($border['style'] ?? 'single', Schema::BORDER_STYLES, true)
+                || !(is_int($width) || is_float($width) && is_finite($width)) || $width <= 0
+                || !Shapes::isHex($border['color'] ?? '#000000')) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** @param array<string, mixed> $owner */
