@@ -26,6 +26,10 @@
 - **Shapes at the edge of the model validate.** A line with no height that holds text gets a height of 1 px and is counted (`layout-not-preserved`); a VML outline too thin to measure gets the default width. **Consumer action:** none.
 - **A footnote is kept when the text box that refers to it is not.** A box past the 1,000th shape, or inside a footnote, lost the footnotes it referred to; their text now follows the box's. **Consumer action:** none.
 - **A paragraph inside another in a comment is one line, not two.** Its text also used to show in the line of the paragraph around it. **Consumer action:** none.
+- **BREAKING: `validate()` refuses blocks nested deeper than a file can hold** (`nesting_too_deep`). A document of 130 quotes in each other was written as a file `read()` then refused. The quotes (2 each), tables (3) and text boxes (9) around a block may add up to 240: 120 quotes, or 80 tables. `validateAndRepair()` and `read()` replace what is deeper with what it holds, and `read()` counts it (`nested-block`). **Consumer action:** none.
+- **`validate()` refuses a number that is not finite** in a picture, chart or table size, a column weight, a chart's data and labels, and a header's text size, as it did elsewhere. **Consumer action:** none, unless you send one.
+- **Text beside a table of contents is kept** when it shares a run, a tracked insertion or another wrapper with it, and so are pictures and footnote marks beside it. **Consumer action:** none.
+- **A footnote mark with only a picture or a page break beside it is kept,** in a paragraph of its own. The footnote's text used to be lost without a report. **Consumer action:** none.
 
 ## [0.22.0] - 2026-12-22
 

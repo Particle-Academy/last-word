@@ -223,17 +223,12 @@ final class Chart
         return '';
     }
 
-    /** A point's number: a bare number, or `{value: number}`. Null when it has none. */
+    /** A point's number: a bare number, or `{value: number}`. Null when it has none, or not a finite one. */
     public static function pointValue(mixed $point): ?float
     {
-        if (is_int($point) || is_float($point)) {
-            return (float) $point;
-        }
-        if (is_array($point) && (is_int($point['value'] ?? null) || is_float($point['value'] ?? null))) {
-            return (float) $point['value'];
-        }
+        $value = is_array($point) ? $point['value'] ?? null : $point;
 
-        return null;
+        return (is_int($value) || is_float($value)) && is_finite((float) $value) ? (float) $value : null;
     }
 
     /** `#RRGGBB` as upper-case hex without the '#', or null. */

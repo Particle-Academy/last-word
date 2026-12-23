@@ -124,6 +124,9 @@ final class Validator
             $this->validateInheritedColumns($stretch, $doc, $errors);
         }
         $this->validateBlocks($doc['blocks'], 'blocks', $errors);
+        foreach (Nesting::tooDeep($doc) as $path) {
+            $errors[] = self::error($path, 'blocks nest too deep here: the quotes (2 each), tables (3) and text boxes (9) around a block may add up to ' . Nesting::MAX) + ['code' => 'nesting_too_deep'];
+        }
         $this->validateBookmarks($doc, $errors);
         $shapes = Shapes::count($doc['blocks']);
         if ($shapes > Shapes::MAX_SHAPES) {
@@ -256,7 +259,7 @@ final class Validator
                     $errors[] = self::error("{$at}.{$kind}.{$slot}", "page {$kind} {$slot} must be text");
                 }
             }
-            if (isset($band['size']) && (!is_numeric($band['size']) || (float) $band['size'] <= 0)) {
+            if (isset($band['size']) && (!Schema::isPositive($band['size'], true))) {
                 $errors[] = self::error("{$at}.{$kind}.size", "page {$kind} size must be a positive number of points");
             }
             if (isset($band['color']) && (!is_string($band['color']) || preg_match('/^#[0-9A-Fa-f]{6}$/D', $band['color']) !== 1)) {
@@ -699,12 +702,12 @@ final class Validator
     {
         foreach (['widthPx', 'heightPx'] as $dim) {
             $value = $block[$dim] ?? null;
-            if ($value !== null && (!(is_int($value) || is_float($value)) || $value <= 0)) {
+            if ($value !== null && !Schema::isPositive($value)) {
                 $errors[] = self::error("{$path}.{$dim}", "{$dim} must be a positive number of px when present");
             }
         }
         $width = $block['width'] ?? null;
-        if ($width !== null && (!(is_int($width) || is_float($width)) || $width <= 0 || $width > 100)) {
+        if ($width !== null && (!Schema::isPositive($width) || $width > 100)) {
             $errors[] = self::error("{$path}.width", 'chart width must be a percentage of the text column, above 0 and at most 100');
         }
         if (isset($block['numberFormat']) && (!is_string($block['numberFormat']) || $block['numberFormat'] === '')) {
@@ -752,7 +755,7 @@ final class Validator
             } elseif ($type !== $kind) {
                 $errors[] = self::error("{$serPath}.type", "every series in a chart must be the same type: this one is \"{$type}\", the first is \"{$kind}\"");
             }
-            if (isset($one['name']) && !is_string($one['name']) && !is_int($one['name']) && !is_float($one['name'])) {
+            if (isset($one['name']) && !is_string($one['name']) && !Schema::isFiniteNumber($one['name'])) {
                 $errors[] = self::error("{$serPath}.name", 'series name must be a string');
             }
             $this->validateHex(is_array($one['itemStyle'] ?? null) ? ($one['itemStyle']['color'] ?? null) : null, "{$serPath}.itemStyle.color", 'series colour', $errors);
@@ -797,6 +800,12 @@ final class Validator
             $this->validateEnum($axis['type'] ?? null, "{$optPath}.{$key}.type", "{$key} type", ['category', 'value'], $errors);
             if (isset($axis['data']) && (!is_array($axis['data']) || ($axis['data'] !== [] && !array_is_list($axis['data'])))) {
                 $errors[] = self::error("{$optPath}.{$key}.data", "{$key}.data must be a list of category labels");
+            } else {
+                foreach ($axis['data'] ?? [] as $n => $label) {
+                    if (is_float($label) && !is_finite($label)) {
+                        $errors[] = self::error("{$optPath}.{$key}.data[{$n}]", 'a category label that is a number must be a finite one');
+                    }
+                }
             }
             if (isset($axis['name']) && !is_string($axis['name'])) {
                 $errors[] = self::error("{$optPath}.{$key}.name", "{$key}.name (the axis title) must be a string");
@@ -991,7 +1000,7 @@ final class Validator
         $this->validateSides($block['cellPadding'] ?? null, "{$path}.cellPadding", 'table cellPadding', $errors);
 
         $width = $block['width'] ?? null;
-        if ($width !== null && (!(is_int($width) || is_float($width)) || $width <= 0 || $width > 100)) {
+        if ($width !== null && (!Schema::isPositive($width) || $width > 100)) {
             $errors[] = self::error("{$path}.width", 'table width must be a percentage of the text column, above 0 and at most 100');
         }
 
@@ -1001,7 +1010,7 @@ final class Validator
                 $errors[] = self::error("{$path}.widths", 'table widths must be a non-empty array of relative column weights');
             } else {
                 foreach ($widths as $i => $w) {
-                    if (!(is_int($w) || is_float($w)) || $w < 0) {
+                    if (!Schema::isFiniteNumber($w) || $w < 0) {
                         $errors[] = self::error("{$path}.widths[{$i}]", 'a column weight must be a non-negative number');
                     }
                 }
@@ -1084,7 +1093,7 @@ final class Validator
             $errors[] = self::error("{$path}.src", 'image src must be a PNG or JPEG data URL (data:image/png;base64,… or data:image/jpeg;base64,…)');
         }
         foreach (['widthPx', 'heightPx'] as $dim) {
-            if (isset($block[$dim]) && (!is_numeric($block[$dim]) || (float) $block[$dim] <= 0)) {
+            if (isset($block[$dim]) && !Schema::isPositive($block[$dim], true)) {
                 $errors[] = self::error("{$path}.{$dim}", "{$dim} must be a positive number when present");
             }
         }

@@ -2394,7 +2394,9 @@ final class DocxReader
 
             // Images render as their own blocks; text in the same paragraph
             // (unusual, but legal) still becomes a paragraph first.
-            $hasText = $this->plainText($p['runs']) !== '';
+            // A footnote's mark counts: it is the only place its text is.
+            $hasWords = $this->plainText($p['runs']) !== '';
+            $hasText = $hasWords || self::holdsFootnote($p['runs']);
 
             $kept = $p['revision'] !== null && ($hasText || ($p['runs'] !== [] && $p['images'] === []));
             if ($p['revision'] !== null && !$kept) {
@@ -2451,7 +2453,7 @@ final class DocxReader
                 continue;
             }
 
-            if ($level !== null && $hasText) {
+            if ($level !== null && $hasWords) {
                 $heading = ['type' => 'heading', 'level' => $level, 'runs' => $p['runs']];
                 if ($p['align'] !== null) {
                     $heading['align'] = $p['align'];
@@ -2657,48 +2659,64 @@ final class DocxReader
 
     /**
      * What a paragraph holds before (or after) the element `$at` -- the text
-     * around a TOC -- as the blocks it reads as: a paragraph when there is text,
-     * nothing otherwise. Read from a copy of the paragraph cut at the child that
-     * holds `$at`, so the rest reads exactly as a paragraph would.
+     * around a TOC -- as the blocks it reads as: a paragraph when there is text or
+     * a footnote mark, then its pictures. Read from a copy of the paragraph cut at
+     * `$at`, inside every run or wrapper around it too, so the rest reads exactly
+     * as a paragraph would.
      *
      * @return list<array<string, mixed>>
      */
     private function paragraphPart(DOMElement $p, DOMElement $at, bool $before): array
     {
-        $child = $at;
-        while ($child->parentNode !== null && !$child->parentNode->isSameNode($p)) {
-            $child = $child->parentNode;
-        }
-        if ($child->parentNode === null) {
-            return [];
-        }
-        $position = 0;
-        foreach ($p->childNodes as $k => $node) {
-            if ($node->isSameNode($child)) {
-                $position = $k;
+        // Where `$at` is: its place among its siblings, at each level down from `$p`.
+        $places = [];
+        for ($node = $at; !$node->isSameNode($p); $node = $node->parentNode) {
+            if ($node->parentNode === null) {
+                return [];
             }
-        }
-        $copy = $p->cloneNode(true);
-        $remove = [];
-        foreach ($copy->childNodes as $k => $node) {
-            $isPPr = $node instanceof DOMElement && $node->localName === 'pPr';
-            if ($before ? $k >= $position : ($k <= $position && !$isPPr)) {
-                $remove[] = $node;
+            $place = 0;
+            for ($prev = $node->previousSibling; $prev !== null; $prev = $prev->previousSibling) {
+                $place++;
             }
+            array_unshift($places, $place);
         }
-        foreach ($remove as $node) {
-            $copy->removeChild($node);
+        $copy = $level = $p->cloneNode(true);
+        foreach ($places as $depth => $place) {
+            $next = null;
+            foreach (iterator_to_array($level->childNodes) as $k => $node) {
+                // The properties of what is cut stay with both halves.
+                $isProps = $node instanceof DOMElement && in_array($node->localName, ['pPr', 'rPr'], true);
+                if ($k === $place && $depth < count($places) - 1) {
+                    $next = $node;
+                } elseif ($before ? $k >= $place : ($k <= $place && !$isProps)) {
+                    $level->removeChild($node);
+                }
+            }
+            $level = $next;
         }
         $read = $this->parseParagraphNode($copy);
-        if ($this->plainText($read['runs']) === '') {
-            return [];
-        }
-        $para = ['type' => 'paragraph', 'runs' => $read['runs']];
-        if ($read['align'] !== null) {
-            $para['align'] = $read['align'];
+        $blocks = [];
+        if ($this->plainText($read['runs']) !== '' || self::holdsFootnote($read['runs'])) {
+            $para = ['type' => 'paragraph', 'runs' => $read['runs']];
+            if ($read['align'] !== null) {
+                $para['align'] = $read['align'];
+            }
+            $blocks[] = $para + $read['props'];
         }
 
-        return [$para + $read['props']];
+        return [...$blocks, ...$read['images']];
+    }
+
+    /** @param  list<array<string, mixed>>  $runs */
+    private static function holdsFootnote(array $runs): bool
+    {
+        foreach ($runs as $run) {
+            if (isset($run['footnote'])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

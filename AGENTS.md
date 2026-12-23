@@ -551,6 +551,11 @@ PNG's image data goes into the PDF unchanged. fine-print's
 
 ## Traps
 
+- **Blocks nest only so deep** (`nesting_too_deep`): the quotes (2 each), tables
+  (3) and text boxes (9) around a block may add up to 240, so 120 quotes or 80
+  tables. A file nested deeper is refused when it is read.
+- **`read()` repeats at most 20 MB** of headers, footers, footnotes and charts
+  shown more than once; past that, copies are left out and counted.
 - **Validate before writing.** `toBytes()` throws `SchemaException` on an
   invalid document; run `validateAndRepair()` and write its `schema` when `ok`
   is true.

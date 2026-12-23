@@ -63,6 +63,11 @@ final class Repairer
             $this->note('blocks', 'defaulted missing/invalid "blocks" to []');
         }
 
+        $deep = [];
+        $doc = Nesting::fit($doc, $deep);
+        foreach ($deep as $path) {
+            $this->note($path, 'replaced blocks nested too deep to write with what they hold');
+        }
         $doc['blocks'] = $this->repairBlocks($doc['blocks'], 'blocks');
         $doc = Comments::repair($doc, $this->notes); // review comments: anchors and the list
         $doc = Revisions::repair($doc, $this->notes); // tracked changes: only what is safe to fix
@@ -659,7 +664,7 @@ final class Repairer
             return null;
         }
         foreach (['widthPx', 'heightPx'] as $dim) {
-            if (isset($block[$dim]) && (!is_numeric($block[$dim]) || (float) $block[$dim] <= 0)) {
+            if (isset($block[$dim]) && !Schema::isPositive($block[$dim], true)) {
                 unset($block[$dim]);
                 $this->note("{$path}.{$dim}", "dropped invalid {$dim}");
             }
@@ -706,12 +711,12 @@ final class Repairer
         }
 
         foreach (['widthPx', 'heightPx'] as $dim) {
-            if (isset($block[$dim]) && (!(is_int($block[$dim]) || is_float($block[$dim])) || $block[$dim] <= 0)) {
+            if (isset($block[$dim]) && !Schema::isPositive($block[$dim])) {
                 unset($block[$dim]);
                 $this->note("{$path}.{$dim}", "dropped invalid {$dim}");
             }
         }
-        if (isset($block['width']) && (!(is_int($block['width']) || is_float($block['width'])) || $block['width'] <= 0 || $block['width'] > 100)) {
+        if (isset($block['width']) && (!Schema::isPositive($block['width']) || $block['width'] > 100)) {
             unset($block['width']);
             $this->note("{$path}.width", 'dropped invalid chart width');
         }

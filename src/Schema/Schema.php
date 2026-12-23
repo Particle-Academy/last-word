@@ -110,6 +110,12 @@ final class Schema
     /** What a continuous break may change: the columns, and nothing that needs a new page. */
     public const CONTINUOUS_KEYS = ['start', 'columns'];
 
+    /** A finite number above zero; with `$text`, a string that spells one counts too. */
+    public static function isPositive(mixed $v, bool $text = false): bool
+    {
+        return ($text ? is_numeric($v) : is_int($v) || is_float($v)) && is_finite((float) $v) && (float) $v > 0;
+    }
+
     /** Whether a value is a finite number (int or float, not a numeric string). */
     public static function isFiniteNumber(mixed $v): bool
     {

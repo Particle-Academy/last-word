@@ -30,6 +30,7 @@ use LastWord\Reader\Format;
 use LastWord\Reader\OdtReader;
 use LastWord\Reader\RtfReader;
 use LastWord\Schema\Repairer;
+use LastWord\Schema\Nesting;
 use LastWord\Schema\RunWalk;
 use LastWord\Schema\Schema;
 use LastWord\Schema\Validator;
@@ -370,7 +371,7 @@ final class Agent
         }
         $bytes = self::bytesFrom($bytesOrPath);
 
-        return self::withoutDanglingLinks(match ($format = Format::detect($bytes)) {
+        return self::withinNesting(self::withoutDanglingLinks(match ($format = Format::detect($bytes)) {
             Format::DOCX => (new DocxReader(refuseTrackedChanges: $refuse, preserveTrackedChanges: $preserve))->read($bytes),
             Format::ODT => (new OdtReader())->read($bytes),
             Format::RTF => (new RtfReader())->read($bytes),
@@ -387,7 +388,25 @@ final class Agent
                 "This is a .{$format} file, not a word-processing document. "
                 .'Agent::read() reads .docx, .doc (Word 97-2003), .odt and .rtf.',
             ),
-        });
+        }));
+    }
+
+    /**
+     * A read document whose blocks nest no deeper than can be written: past that
+     * ({@see Nesting}) a quote or table is replaced by what it holds, and counted.
+     *
+     * @param  array<string, mixed>  $doc
+     * @return array<string, mixed>
+     */
+    private static function withinNesting(array $doc): array
+    {
+        $cut = [];
+        $doc = Nesting::fit($doc, $cut);
+        if ($cut !== []) {
+            $doc['unrepresented'][] = ['where' => '/blocks', 'kind' => 'nested-block', 'count' => count($cut)];
+        }
+
+        return $doc;
     }
 
     /**
