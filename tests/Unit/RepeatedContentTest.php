@@ -333,3 +333,30 @@ it('drops and counts the repeats of a footnote that are over the option', functi
         ->and(rpCounts($doc))->toBe(['structure-not-recovered' => 2])
         ->and(Agent::validate($doc))->toBe([]);
 });
+
+it('writes a header that shows a picture many times in the memory of one', function (): void {
+    $image = ['type' => 'image', 'src' => 'data:image/png;base64,' . base64_encode(rpPng(1048576)), 'widthPx' => 9, 'heightPx' => 9];
+    $doc = ['page' => ['header' => ['blocks' => array_fill(0, 100, $image)]], 'blocks' => []];
+    for ($i = 0; $i < 20; $i++) {
+        $doc['blocks'][] = ['type' => 'pageBreak', 'page' => ['margins' => ['top' => 100 + $i]]];
+        $doc['blocks'][] = ['type' => 'paragraph', 'runs' => [['text' => 'x']]];
+    }
+    expect(Agent::validate($doc))->toBe([]);
+    gc_collect_cycles();
+    memory_reset_peak_usage();
+    $before = memory_get_usage();
+    Agent::toBytes($doc);
+
+    expect((memory_get_peak_usage() - $before) / 1048576)->toBeLessThan(20);
+});
+
+it('finds a section number in header text of any shape', function (string $text): void {
+    $doc = ['page' => ['header' => ['blocks' => [['type' => 'paragraph', 'runs' => [['text' => $text]]]]]], 'blocks' => [
+        ['type' => 'paragraph', 'runs' => [['text' => 'one']]],
+        ['type' => 'pageBreak', 'page' => ['orientation' => 'landscape']],
+        ['type' => 'pageBreak', 'page' => ['orientation' => 'landscape']],
+    ]];
+    $headers = array_filter(array_keys(Package::parts(Agent::toBytes($doc))), static fn (string $name): bool => preg_match('~^word/header[0-9]+[.]xml$~', $name) === 1);
+
+    expect($headers)->toHaveCount(3);
+})->with(['Section {section}', 'data: {section}']);

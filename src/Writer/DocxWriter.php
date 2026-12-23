@@ -217,6 +217,9 @@ final class DocxWriter
     /** Where a band was set and the text width it was drawn at => its part: one part per width, not per stretch. */
     private array $bandPartAt = [];
 
+    /** @var array<string, bool> Whether the band set at an origin has a `{section}` token. */
+    private array $showsSectionAt = [];
+
     /** The empty part a kind's later stretches share, kind => part name. */
     private array $blankPart = [];
 
@@ -1017,6 +1020,7 @@ final class DocxWriter
         $this->bandRels = [];
         $this->templateKinds = [];
         $this->bandPartAt = [];
+        $this->showsSectionAt = [];
         $this->blankPart = [];
         $this->nextPart = ['header' => self::LATER_PART_NUMBER, 'footer' => self::LATER_PART_NUMBER];
         $firstPageOnly = $section !== null && $section->firstPageOnly();
@@ -1168,7 +1172,7 @@ final class DocxWriter
      */
     private function bandPart(int $k, string $kind, int $n, string $type, mixed $spec, string $origin, bool $hasDefault): ?string
     {
-        $at = $origin . '|' . $this->contentWidth . (str_contains((string) json_encode($spec), '{section}') ? '|' . $k : '');
+        $at = $origin . '|' . $this->contentWidth . (($this->showsSectionAt[$origin] ??= self::showsSection($spec)) ? '|' . $k : '');
         if ($k > 0 && isset($this->bandPartAt[$at])) {
             return $this->bandPartAt[$at];
         }
@@ -1189,6 +1193,24 @@ final class DocxWriter
         $this->bands[$name] = $xml;
 
         return $this->bandPartAt[$at] = $name;
+    }
+
+    /** Whether a band has a `{section}` token. A picture's own data is not text, and may be megabytes. */
+    private static function showsSection(mixed $value): bool
+    {
+        if (is_string($value)) {
+            return str_contains($value, '{section}');
+        }
+        if (!is_array($value)) {
+            return false;
+        }
+        foreach ($value as $key => $item) {
+            if ($key !== 'src' && self::showsSection($item)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** The part a later stretch points at when it shows no band of this kind. */
