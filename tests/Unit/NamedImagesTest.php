@@ -20,7 +20,7 @@ use LastWord\Exceptions\SchemaException;
  * other installed. Regenerate it with tests/Support/build-named-images.php.
  */
 
-const NAMED_IMAGES_FIXTURE_SHA256 = 'fdeebc4e1fca2c53d89a54bf4c98fbe95d1656cabc354d2a03803b44428679c6';
+const NAMED_IMAGES_FIXTURE_SHA256 = '9a897c6e2367fb66a20945e921d2f619f66eef835b501a362b41f21cf5fa9092';
 
 /** @return array<string, mixed> */
 function lwNi(): array

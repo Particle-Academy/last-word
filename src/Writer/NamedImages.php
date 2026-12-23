@@ -95,6 +95,9 @@ final class NamedImages
         return new self($registered);
     }
 
+    /** @var array<string, string> name => its data URL: an image placed often is one string */
+    private array $urls = [];
+
     /** @return list<string> the registered names, in registration order */
     public function names(): array
     {
@@ -203,7 +206,7 @@ final class NamedImages
                     self::unknownError($path . '.src', $name, $this->names()),
                 ]);
             }
-            $node['src'] = 'data:image/' . $image['type'] . ';base64,' . base64_encode($image['bytes']);
+            $node['src'] = $this->urls[$name] ??= 'data:image/' . $image['type'] . ';base64,' . base64_encode($image['bytes']);
             if (! array_key_exists('widthPx', $node) && ! array_key_exists('heightPx', $node)) {
                 if (isset($image['widthPx'])) {
                     $node['widthPx'] = $image['widthPx'];

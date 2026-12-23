@@ -171,12 +171,12 @@ it('never collides with the body\'s images, rel ids or drawing ids', function ()
     );
     $parts = Package::parts(Agent::toBytes($doc));
 
-    // Body first: image1 is the body's; the header's and footer's come after it.
+    // Body first: image1 is the body's, and the footer's, which has the same bytes.
     expect(array_keys(array_filter($parts, fn ($k) => str_starts_with($k, 'word/media/'), ARRAY_FILTER_USE_KEY)))
-        ->toBe(['word/media/image1.png', 'word/media/image2.png', 'word/media/image3.png']);
+        ->toBe(['word/media/image1.png', 'word/media/image2.png']);
     expect($parts['word/_rels/header1.xml.rels'])->toContain('https://example.com/')
         ->and($parts['word/_rels/document.xml.rels'])->not->toContain('https://example.com/')
-        ->and($parts['word/_rels/footer1.xml.rels'])->toContain('media/image3.png');
+        ->and($parts['word/_rels/footer1.xml.rels'])->toContain('media/image1.png');
     Package::assertConsistent($parts);
 });
 
@@ -333,15 +333,15 @@ it('checks a band image\'s bytes, not only its data URL', function (string $src,
 
 it('caps a band image, and band images together, at the template media caps', function (): void {
     ini_set('memory_limit', '1G');
-    $png = static fn (int $bytes): string => 'data:image/png;base64,' . base64_encode("\x89PNG\r\n\x1a\n" . str_repeat("\0", $bytes - 8));
+    $png = static fn (int $bytes, string $fill = 'z'): string => 'data:image/png;base64,' . base64_encode("\x89PNG\r\n\x1a\n" . str_repeat($fill, $bytes - 8));
 
     $one = Agent::validate(bbDoc(['header' => ['blocks' => [['type' => 'image', 'src' => $png(TemplateSection::MEDIA_LIMIT + 1)]]]]));
     expect($one)->toContain(['path' => 'page.header.blocks[0].src', 'message' => 'a header or footer image is over ' . TemplateSection::MEDIA_LIMIT . ' bytes']);
 
     $third = intdiv(TemplateSection::MEDIA_TOTAL_LIMIT, 3) + 1;
     $all = Agent::validate(bbDoc([
-        'header' => ['blocks' => [['type' => 'image', 'src' => $png($third)], ['type' => 'image', 'src' => $png($third)]]],
-        'footer' => ['blocks' => [['type' => 'image', 'src' => $png($third)]]],
+        'header' => ['blocks' => [['type' => 'image', 'src' => $png($third, 'a')], ['type' => 'image', 'src' => $png($third, 'b')]]],
+        'footer' => ['blocks' => [['type' => 'image', 'src' => $png($third, 'c')]]],
     ]));
     expect($all)->toContain(['path' => 'page.footer.blocks[0].src', 'message' => 'header and footer images together are over ' . TemplateSection::MEDIA_TOTAL_LIMIT . ' bytes']);
 });

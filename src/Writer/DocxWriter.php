@@ -122,8 +122,14 @@ final class DocxWriter
     /** Relationships beyond styles(rId1) + numbering(rId2), keyed by rId. */
     private array $rels = [];
 
-    /** Media files queued for the archive, keyed by archive path. */
+    /** Media files queued for the archive, keyed by archive path: each distinct image once. */
     private array $mediaFiles = [];
+
+    /** @var array<string, string|null> a data URL already decoded => its media path; null when unusable */
+    private array $imageFiles = [];
+
+    /** @var array<string, string> extension and hash of an image's bytes => its media path */
+    private array $mediaPaths = [];
 
     private int $relCounter = 2;
 
@@ -393,6 +399,8 @@ final class DocxWriter
     {
         $this->rels = [];
         $this->mediaFiles = [];
+        $this->imageFiles = [];
+        $this->mediaPaths = [];
         // rId1 = styles, rId2 = numbering, and rId3 = the template's theme when
         // there is one -- so image and hyperlink rels start at rId4 in that case.
         // Reserving it here rather than appending later is what keeps a theme
@@ -1877,21 +1885,19 @@ final class DocxWriter
     /** @param  array<string, mixed>  $block */
     private function renderImage(array $block): string
     {
-        $parsed = $this->parseDataUrl((string) ($block['src'] ?? ''));
-        if ($parsed === null) {
+        $n = $this->imageCounter + 1;
+        $mediaPath = $this->mediaPath((string) ($block['src'] ?? ''), $n);
+        if ($mediaPath === null) {
             // Unusable src — degrade to the alt text so nothing is lost silently.
             $alt = (string) ($block['alt'] ?? 'image');
 
             return '<w:p><w:r><w:t xml:space="preserve">' . Xml::text("[image: {$alt}]") . '</w:t></w:r></w:p>';
         }
-        [$ext, $bytes] = $parsed;
-
-        $n = ++$this->imageCounter;
-        $mediaPath = "word/media/image{$n}.{$ext}";
-        $this->mediaFiles[$mediaPath] = $bytes;
+        $this->imageCounter = $n;
+        $bytes = $this->mediaFiles[$mediaPath];
 
         $rId = 'rId' . ++$this->relCounter;
-        $this->rels[$rId] = ['type' => 'image', 'target' => "media/image{$n}.{$ext}"];
+        $this->rels[$rId] = ['type' => 'image', 'target' => substr($mediaPath, strlen('word/'))];
 
         [$cx, $cy] = $this->computeExtents($block, $bytes);
 
@@ -2033,20 +2039,28 @@ final class DocxWriter
     }
 
     /**
-     * @return array{0: string, 1: string}|null [extension, bytes]
+     * The media file of an image, or null for an unusable data URL. An image shown
+     * again, by the same data URL or by one of the same bytes, is the file it already
+     * is; a new one is named for the picture it first appears in.
      */
-    private function parseDataUrl(string $src): ?array
+    private function mediaPath(string $src, int $picture): ?string
     {
-        if (preg_match('#^data:image/(png|jpe?g);base64,(.+)$#s', $src, $m) !== 1) {
+        if (array_key_exists($src, $this->imageFiles)) {
+            return $this->imageFiles[$src];
+        }
+        $this->imageFiles[$src] = null;
+        if (preg_match('#^data:image/(png|jpe?g);base64,#', $src, $m) !== 1) {
             return null;
         }
-        $bytes = base64_decode($m[2], true);
+        $bytes = base64_decode(substr($src, strlen($m[0])), true);
         if ($bytes === false || $bytes === '') {
             return null;
         }
         $ext = $m[1] === 'png' ? 'png' : 'jpeg';
+        $path = $this->mediaPaths[$ext . hash('sha256', $bytes)] ??= "word/media/image{$picture}.{$ext}";
+        $this->mediaFiles[$path] ??= $bytes;
 
-        return [$ext, $bytes];
+        return $this->imageFiles[$src] = $path;
     }
 
     /**
