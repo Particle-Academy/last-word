@@ -115,12 +115,25 @@ it('refuses a colour with a line break after it', function (): void {
 it('strips what XML 1.0 forbids, and nothing else', function (): void {
     $bad = "a\x00b\x01c\x08d\x0Be\x0Cf\x0Eg\x1Fh\u{FFFE}i\u{FFFF}j";
 
-    expect(Xml::text($bad))->toBe('abcdefghij')
-        ->and(Xml::attr($bad))->toBe('abcdefghij')
+    expect(Xml::text($bad))->toBe('abcd e fghij') // VT and FF between two words: a space
+        ->and(Xml::attr($bad))->toBe('abcd e fghij')
         ->and(Xml::text("tab\tline\nreturn\r del\x7F c1\u{0085} \u{D7FF}\u{E000}\u{FFFD}\u{1F600} <&>\""))
         ->toBe("tab\tline\nreturn\r del\x7F c1\u{0085} \u{D7FF}\u{E000}\u{FFFD}\u{1F600} &lt;&amp;&gt;&quot;")
-        ->and(Xml::text("a\xFFb"))->toBe("a\u{FFFD}b"); // bytes that are not UTF-8: one mark, not the whole text gone
+        ->and(Xml::text("a\xFFb"))->toBe("a\u{FFFD}b") // bytes that are not UTF-8: one mark, not the whole text gone
+        ->and(Xml::attr("a\xFFb"))->toBe("a\u{FFFD}b");
 });
+
+it('writes a vertical tab or form feed as a space only where it parts two words', function (string $text, string $written): void {
+    expect(Xml::text($text))->toBe($written)->and(Xml::attr($text))->toBe($written);
+})->with([
+    'between words' => ["one\x0Btwo\x0Cthree", 'one two three'],
+    'several' => ["one\x0B\x0C\x0Btwo", 'one two'],
+    'beside a space' => ["one \x0Btwo\x0C three", 'one two three'],
+    'at the ends' => ["\x0Cone\x0B", 'one'],
+    'with another forbidden character' => ["one\x01\x0B\x01two", 'one two'],
+    'after a letter of more than one byte' => ["\xC3\xA9\x0B\xC3\xA9", "\xC3\xA9 \xC3\xA9"],
+    'alone' => ["\x0B", ''],
+]);
 
 it('writes parts every parser opens when the text holds characters XML forbids', function (): void {
     $bad = "one\x01two\x0Cthree\u{FFFF}";
