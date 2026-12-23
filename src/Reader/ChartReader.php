@@ -24,12 +24,15 @@ use LastWord\Helpers\Chart;
  * back as `stack: "total"`; the legend as `{show: true}`.
  *
  * Bar, line and pie only. Any other chart -- radar, scatter, 3-D, a part that is
- * not XML -- returns null and the reader skips the drawing. Mirrored in
+ * not XML -- returns null, and the reader leaves the drawing out and counts it. Mirrored in
  * last-word-js and last-word-py.
  */
 final class ChartReader
 {
     public const NS_C = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
+
+    /** Word 2016's own chart types (waterfall, funnel, treemap ...): none is modelled. */
+    public const NS_CX = 'http://schemas.microsoft.com/office/drawing/2014/chartex';
 
     private const KINDS = ['barChart' => 'bar', 'lineChart' => 'line', 'pieChart' => 'pie'];
 

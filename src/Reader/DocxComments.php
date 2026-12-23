@@ -208,6 +208,25 @@ final class DocxComments
     }
 
     /**
+     * The comments of an element's runs and references, for the same ones in a copy of
+     * it: the reader reads the text around a table of contents from a cut copy.
+     */
+    public function sameAs(DOMElement $original, DOMElement $copy): void
+    {
+        $copies = $copy->getElementsByTagName('*')->getIterator();
+        foreach ($original->getElementsByTagName('*') as $el) {
+            $twin = $copies->current();
+            $copies->next();
+            if ($this->runs->offsetExists($el)) {
+                $this->runs[$twin] = $this->runs[$el];
+            }
+            if ($this->points->offsetExists($el)) {
+                $this->points[$twin] = $this->points[$el];
+            }
+        }
+    }
+
+    /**
      * The model ids a run read from `$r` carries, or null for none. Recorded as
      * anchored: call it only for a run the model keeps.
      *

@@ -163,22 +163,40 @@ final class DocxReader
     /** The band part a section's reference types name, inherited from the section before: kind => type => part. */
     private array $sectionTargets = [];
 
-    /** A band part once read, by part and model key: a part several sections share is read, and reported, once. */
+    /**
+     * A band part once read (null when it could not be), by part, with the key it was
+     * read for and what was reported: a part several sections share is read once.
+     *
+     * @var array<string, array{band: ?array<string, mixed>, key: string, notes: list<array{where: string, kind: string, count: int}>}>
+     */
     private array $bandCache = [];
+
+    /** @var array<string, true> "part|key" => its reports are made: once for each key it is shown as */
+    private array $bandReported = [];
+
+    /** @var array<string, true> parts shown at least once: the next showing is a repeat */
+    private array $bandRepeats = [];
 
     /** The band part each model key last showed: key => part. */
     private array $bandShown = [];
 
     /**
-     * How much a document may repeat, in bytes of what is repeated. The model holds
-     * a whole copy of a header each time a section changes to it, of a footnote at
-     * each mark that refers to it, and of a chart at each drawing that shows it, so
-     * a file of a few KB could ask for gigabytes. The first copy is always free.
+     * How much a document may repeat, unless the caller says otherwise. The model holds
+     * a whole copy of a header each time a section changes to it, of a footnote at each
+     * mark that refers to it, and of a chart at each drawing that shows it, so a file of
+     * a few KB could ask for gigabytes. The first copy is always free; each one after it
+     * is charged what it adds to the model ({@see weight()}).
      */
-    private const MAX_REPEATED = 20_000_000;
+    public const MAX_REPEATED_BYTES = 20_000_000;
 
-    /** Bytes repeated so far, against {@see MAX_REPEATED}. */
+    /** Bytes repeated so far, against `$maxRepeatedBytes`. */
     private int $repeated = 0;
+
+    /** @var array<string, int> what a repeat of each header, footer or chart is charged */
+    private array $weights = [];
+
+    /** @var array<string, true> header and footer images counted against the media total, by the hash of their bytes */
+    private array $bandMedia = [];
 
     /** @var array<string, string> image part => its data URL: a picture shown often is one string */
     private array $imageUrls = [];
@@ -303,6 +321,7 @@ final class DocxReader
         private ?string $tempDir = null,
         private bool $refuseTrackedChanges = false,
         private bool $preserveTrackedChanges = false,
+        private int $maxRepeatedBytes = self::MAX_REPEATED_BYTES,
     ) {
     }
 
@@ -325,6 +344,7 @@ final class DocxReader
         $this->tocCount = 0;
         $this->tocScans = 0;
         $this->bandMediaBytes = 0;
+        $this->bandMedia = [];
         $this->inBand = false;
         $this->inFootnote = false;
         $this->footnoteCache = [];
@@ -333,10 +353,14 @@ final class DocxReader
         $this->sectionColumns = 1;
         $this->sectionTargets = [];
         $this->bandCache = [];
+        $this->bandReported = [];
+        $this->bandRepeats = [];
         $this->bandShown = [];
         $this->repeated = 0;
+        $this->weights = [];
         $this->imageUrls = [];
-        $this->footnoteWeight = [];
+        $this->footnoteShown = [];
+        $this->footnoteAgain = [];
         $this->chartsRead = [];
         $this->revArrival = null;
         $this->revDeparture = null;
@@ -1110,38 +1134,82 @@ final class DocxReader
     }
 
     /**
-     * {@see parseBandPart()}, once per part and key. A change back to a part already
-     * shown is a copy of it: past {@see MAX_REPEATED} the page keeps the band it has
-     * (a first page, which inherits none, has none), and that is reported.
+     * {@see parseBandPart()}, once per part, and reported once for each key it is shown
+     * as. Showing a part again is a copy of it, unless the page only goes on with the
+     * band it has: past the limit the page keeps that one (a first page, which inherits
+     * none, has none), and that is reported.
      *
      * @return array<string, mixed>|null
      */
     private function bandPartOnce(string $name, string $key): ?array
     {
-        $at = $name . '|' . $key;
+        if (!array_key_exists($name, $this->bandCache)) {
+            [$outer, $this->unrepresented, $outerAt, $this->notedAt] = [$this->unrepresented, [], $this->notedAt, []];
+            $band = $this->parseBandPart($name, $key);
+            $this->bandCache[$name] = ['band' => $band, 'key' => $key, 'notes' => $this->unrepresented];
+            [$this->unrepresented, $this->notedAt] = [$outer, $outerAt];
+            unset($outer, $outerAt); // no second copy: appending to one is then a copy of it all
+        }
+        ['band' => $band, 'key' => $readAs, 'notes' => $notes] = $this->bandCache[$name];
+        if (!isset($this->bandReported["{$name}|{$key}"])) {
+            $this->bandReported["{$name}|{$key}"] = true;
+            foreach ($notes as $note) {
+                $where = $note['where'] === '/page/' . $readAs ? '/page/' . $key : $note['where'];
+                $this->noteShapeAt($where, $note['kind'], $note['count']);
+            }
+        }
+        if ($band === null) {
+            $this->bandShown[$key] = $name;
+
+            return null;
+        }
         $inherits = $key !== 'firstHeader' && $key !== 'firstFooter';
-        if (!array_key_exists($at, $this->bandCache)) {
-            $this->bandCache[$at] = $this->parseBandPart($name, $key);
-        } elseif ($this->bandCache[$at] !== null && !($inherits && ($this->bandShown[$key] ?? null) === $name)
-            && !$this->repeats(strlen($this->bandParts[$name]))) {
+        $shown = $this->bandShown[$key] ?? null;
+        if (isset($this->bandRepeats[$name]) && !($inherits && $shown === $name)
+            && !$this->repeats($this->weights['band|' . $name] ??= self::weight($band))) {
             $this->noteShapeAt('/page/' . $key, 'layout-not-preserved');
 
-            return $inherits && isset($this->bandShown[$key]) ? $this->bandCache[$this->bandShown[$key] . '|' . $key] : null;
+            return $inherits && $shown !== null ? $this->bandCache[$shown]['band'] : null;
         }
+        $this->bandRepeats[$name] = true;
         $this->bandShown[$key] = $name;
 
-        return $this->bandCache[$at];
+        return $band;
     }
 
     /** Whether another copy of something this many bytes long may be made; it is counted when it may. */
     private function repeats(int $bytes): bool
     {
-        if ($this->repeated + $bytes > self::MAX_REPEATED) {
+        if ($this->repeated + $bytes > $this->maxRepeatedBytes) {
             return false;
         }
         $this->repeated += $bytes;
 
         return true;
+    }
+
+    /**
+     * What a copy adds to the model: its length in bytes as compact JSON, less the image
+     * data, which every copy shares.
+     *
+     * @param  array<string, mixed>  $copy
+     */
+    private static function weight(array $copy): int
+    {
+        $bare = static function (array $node) use (&$bare): array {
+            if (($node['type'] ?? null) === 'image') {
+                unset($node['src']);
+            }
+            foreach ($node as $key => $value) {
+                if (is_array($value)) {
+                    $node[$key] = $bare($value);
+                }
+            }
+
+            return $node;
+        };
+
+        return strlen((string) json_encode($bare($copy), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR, 4096));
     }
 
     /**
@@ -1948,25 +2016,73 @@ final class DocxReader
         if ($this->inBand || $this->inFootnote || !isset($this->footnoteNodes[$id])) {
             return null;
         }
-        if (!array_key_exists($id, $this->footnoteCache)) {
-            $this->footnoteCache[$id] = $this->readFootnote($id);
-        } elseif ($this->footnoteCache[$id] !== []) {
-            // Every mark holds a copy of the footnote; one too many has none.
-            $node = $this->footnoteNodes[$id];
-            $this->footnoteWeight[$id] ??= strlen((string) $node->ownerDocument?->saveXML($node));
-            if (!$this->repeats($this->footnoteWeight[$id])) {
-                $this->noteShape('structure-not-recovered');
-
-                return null;
-            }
-        }
-        $blocks = $this->footnoteCache[$id];
+        $blocks = $this->footnoteBlocks($id);
 
         return $blocks === [] ? null : ['text' => '', 'footnote' => ['blocks' => $blocks]];
     }
 
-    /** @var array<string, int> footnote id => its length as XML, for {@see repeats()} */
-    private array $footnoteWeight = [];
+    /**
+     * A footnote's blocks for one more showing of it, read once. Every showing is a copy
+     * in the model, and one past the limit has none. Only the first keeps the footnote's
+     * tracked changes: written from each copy, the same change would be there twice. The
+     * others hold the text as accepting them leaves it, and the changes are counted.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function footnoteBlocks(string $id): array
+    {
+        $this->footnoteCache[$id] ??= $this->readFootnote($id);
+        if (!isset($this->footnoteShown[$id])) {
+            $this->footnoteShown[$id] = true;
+
+            return $this->footnoteCache[$id];
+        }
+        $this->footnoteAgain[$id] ??= self::footnoteCopy($this->footnoteCache[$id]);
+
+        return $this->footnoteRepeat($this->footnoteAgain[$id]);
+    }
+
+    /**
+     * What a further showing of these blocks holds: every tracked change accepted, how
+     * many there were, and what the copy is charged.
+     *
+     * @param  list<array<string, mixed>>  $blocks
+     * @return array{0: list<array<string, mixed>>, 1: int, 2: int}
+     */
+    private static function footnoteCopy(array $blocks): array
+    {
+        $changes = 0;
+        if (Revisions::present(['blocks' => $blocks])) {
+            [$blocks, $counts] = Revisions::acceptBlocks($blocks);
+            $blocks = array_values(array_filter($blocks, static fn (mixed $b): bool => $b !== null));
+            $changes = array_sum($counts);
+        }
+
+        return [$blocks, $changes, self::weight(['blocks' => $blocks])];
+    }
+
+    /**
+     * @param  array{0: list<array<string, mixed>>, 1: int, 2: int}  $copy  {@see footnoteCopy()}
+     * @return list<array<string, mixed>>
+     */
+    private function footnoteRepeat(array $copy): array
+    {
+        [$blocks, $changes, $weight] = $copy;
+        if ($blocks !== [] && !$this->repeats($weight)) {
+            $this->noteShape('structure-not-recovered');
+
+            return [];
+        }
+        $this->revUnkept += $changes;
+
+        return $blocks;
+    }
+
+    /** @var array<string, true> footnotes shown at least once: the next showing is a repeat */
+    private array $footnoteShown = [];
+
+    /** @var array<string, array{0: list<array<string, mixed>>, 1: int, 2: int}> footnote id => {@see footnoteCopy()} */
+    private array $footnoteAgain = [];
 
     /** @var array<string, array<string, mixed>|null> chart part => what it reads as */
     private array $chartsRead = [];
@@ -1995,10 +2111,16 @@ final class DocxReader
         $this->nestedNotes[$id] = true;
         $this->inNestedNote = true;
         try {
-            return $this->readFootnote($id);
+            $blocks = $this->readFootnote($id); // not remembered: it lacks what it refers to in turn
         } finally {
             $this->inNestedNote = false;
         }
+        if (isset($this->footnoteShown[$id])) {
+            return $this->footnoteRepeat(self::footnoteCopy($blocks));
+        }
+        $this->footnoteShown[$id] = true;
+
+        return $blocks;
     }
 
     /** The footnote being read, by id. */
@@ -2659,8 +2781,8 @@ final class DocxReader
 
     /**
      * What a paragraph holds before (or after) the element `$at` -- the text
-     * around a TOC -- as the blocks it reads as: a paragraph when there is text or
-     * a footnote mark, then its pictures. Read from a copy of the paragraph cut at
+     * around a TOC -- as the blocks it reads as: a paragraph when there is text, a
+     * footnote mark or a comment, then its pictures. Read from a copy of the paragraph cut at
      * `$at`, inside every run or wrapper around it too, so the rest reads exactly
      * as a paragraph would.
      *
@@ -2681,6 +2803,7 @@ final class DocxReader
             array_unshift($places, $place);
         }
         $copy = $level = $p->cloneNode(true);
+        $this->comments?->sameAs($p, $copy);
         foreach ($places as $depth => $place) {
             $next = null;
             foreach (iterator_to_array($level->childNodes) as $k => $node) {
@@ -2696,7 +2819,8 @@ final class DocxReader
         }
         $read = $this->parseParagraphNode($copy);
         $blocks = [];
-        if ($this->plainText($read['runs']) !== '' || self::holdsFootnote($read['runs'])) {
+        $holdsComment = $read['images'] === [] && array_filter(array_column($read['runs'], 'comments')) !== []; // a point: no text of its own
+        if ($this->plainText($read['runs']) !== '' || self::holdsFootnote($read['runs']) || $holdsComment) {
             $para = ['type' => 'paragraph', 'runs' => $read['runs']];
             if ($read['align'] !== null) {
                 $para['align'] = $read['align'];
@@ -3808,7 +3932,7 @@ final class DocxReader
 
                         break;
                     }
-                    if ($this->inTextBox && $this->parseChartDrawing($node) !== null) {
+                    if ($this->inTextBox && $this->isChart($node)) {
                         $this->noteShape('chart'); // a text box holds no chart
 
                         break;
@@ -4425,7 +4549,7 @@ final class DocxReader
     {
         $blip = $this->firstDescendantByName($drawing, 'blip');
         if ($blip === null) {
-            return $this->parseChartDrawing($drawing);
+            return $this->isChart($drawing) ? $this->parseChartDrawing($drawing) : null;
         }
         // In a header or footer only an EMBEDDED picture is read: a linked one is
         // a URL, and nothing here ever fetches (last-word#6, as #5).
@@ -4459,11 +4583,17 @@ final class DocxReader
         // pictures face the template letterhead's media checks: the bytes must
         // start the way the extension says, under the per-image and total caps.
         if ($this->inBand) {
-            if (!TemplateSection::looksLike($ext, $bytes) || strlen($bytes) > TemplateSection::MEDIA_LIMIT
-                || $this->bandMediaBytes + strlen($bytes) > TemplateSection::MEDIA_TOTAL_LIMIT) {
+            if (!TemplateSection::looksLike($ext, $bytes) || strlen($bytes) > TemplateSection::MEDIA_LIMIT) {
                 return null;
             }
-            $this->bandMediaBytes += strlen($bytes);
+            $hash = hash('sha256', $bytes);
+            if (!isset($this->bandMedia[$hash])) { // each distinct image counts once
+                if ($this->bandMediaBytes + strlen($bytes) > TemplateSection::MEDIA_TOTAL_LIMIT) {
+                    return null;
+                }
+                $this->bandMedia[$hash] = true;
+                $this->bandMediaBytes += strlen($bytes);
+            }
         }
 
         $image = ['type' => 'image', 'src' => $this->imageUrls[$target] ??= "data:{$mime};base64," . base64_encode($bytes)];
@@ -4490,38 +4620,41 @@ final class DocxReader
     }
 
     /**
-     * A drawing holding a chart (`a:graphicData` of the chart namespace), back
-     * as a chart block; null for any drawing that is not a chart this package
-     * can model -- the drawing is skipped, the read carries on.
+     * Whether a drawing holds a chart (`a:graphicData` of a chart namespace): one this
+     * package can model or not.
+     */
+    private function isChart(DOMElement $drawing): bool
+    {
+        $graphicData = $this->firstDescendantByName($drawing, 'chart')?->parentNode;
+
+        return $graphicData instanceof DOMElement
+            && in_array($graphicData->getAttribute('uri'), [ChartReader::NS_C, ChartReader::NS_CX], true);
+    }
+
+    /**
+     * A chart drawing back as a chart block. One this package cannot model is left
+     * out and counted, and the read carries on.
      *
      * @return array<string, mixed>|null
      */
     private function parseChartDrawing(DOMElement $drawing): ?array
     {
+        if ($this->inBand || $this->inFootnote) {
+            return ['type' => 'chart']; // none is kept there: whoever reads the blocks counts it
+        }
         $chart = $this->firstDescendantByName($drawing, 'chart');
-        $graphicData = $chart?->parentNode;
-        if ($chart === null || !($graphicData instanceof DOMElement) || $graphicData->getAttribute('uri') !== ChartReader::NS_C) {
-            return null;
-        }
-        $rId = $this->rAttr($chart, 'id');
-        $target = $rId !== null ? ($this->rels[$rId]['target'] ?? null) : null;
-        if ($target === null) {
-            return null;
-        }
-        $target = ltrim($target, '/');
+        $rId = $chart !== null ? $this->rAttr($chart, 'id') : null;
+        $target = ltrim($rId !== null ? ($this->rels[$rId]['target'] ?? '') : '', '/');
         if (str_starts_with($target, 'word/')) {
             $target = substr($target, strlen('word/'));
         }
-        $xml = $this->chartParts[$target] ?? null;
-        if (!is_string($xml)) {
-            return null;
-        }
         $again = array_key_exists($target, $this->chartsRead);
-        $read = $this->chartsRead[$target] ??= ChartReader::read($xml);
-        if ($read === null) {
-            return null;
+        if (!$again) { // null, a chart that cannot be read, is remembered too
+            $xml = $this->chartParts[$target] ?? null;
+            $this->chartsRead[$target] = is_string($xml) ? ChartReader::read($xml) : null;
         }
-        if ($again && !$this->repeats(strlen($xml))) {
+        $read = $this->chartsRead[$target];
+        if ($read === null) {
             $this->noteShape('chart');
 
             return null;
@@ -4546,6 +4679,15 @@ final class DocxReader
         $descr = $docPr?->getAttribute('descr');
         if (is_string($descr) && $descr !== '') {
             $block['alt'] = $descr;
+        }
+        if ($again) {
+            // The option is weighed once; the rest is this drawing's own.
+            $this->weights['chart|' . $target] ??= self::weight($read['option']);
+            if (!$this->repeats($this->weights['chart|' . $target] + self::weight(['option' => 0] + $block) - 1)) {
+                $this->noteShape('chart');
+
+                return null;
+            }
         }
 
         return $block;

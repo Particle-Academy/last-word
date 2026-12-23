@@ -345,13 +345,19 @@ final class Agent
      * which the writer writes back as tracked changes. The other formats'
      * readers do not detect revisions.
      *
-     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool}  $options
+     * A header, footer, footnote or chart a .docx shows more than once is a copy in
+     * the model each time. The copies after the first may add `maxRepeatedBytes`
+     * together (20,000,000 by default), counted as JSON without image data; past it
+     * they are left out and counted in `unrepresented`.
+     *
+     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int}  $options
      *
      * @throws UnsupportedFormatException for bytes that are not one of those
      *   formats, naming what they are when that is knowable (`xls`, `pptx`, …)
      * @throws TrackedChangesRefused for a .docx holding revisions, with
      *   `refuseTrackedChanges`
-     * @throws InvalidArgumentException when either option is not a bool, or both are true
+     * @throws InvalidArgumentException when an option has the wrong type, `maxRepeatedBytes` is
+     *   below 1, or both tracked-change options are true
      * @throws \RuntimeException for a file in a supported format that is damaged
      *
      * @return array<string, mixed>
@@ -366,13 +372,17 @@ final class Agent
         if (! is_bool($preserve)) {
             throw new InvalidArgumentException('The read option preserveTrackedChanges must be a boolean.');
         }
+        $repeated = $options['maxRepeatedBytes'] ?? DocxReader::MAX_REPEATED_BYTES;
+        if (! is_int($repeated) || $repeated < 1) {
+            throw new InvalidArgumentException('The read option maxRepeatedBytes must be a whole number of bytes, 1 or more.');
+        }
         if ($refuse && $preserve) {
             throw new InvalidArgumentException('The read options refuseTrackedChanges and preserveTrackedChanges cannot both be true: one refuses revisions, the other keeps them.');
         }
         $bytes = self::bytesFrom($bytesOrPath);
 
         return self::withinNesting(self::withoutDanglingLinks(match ($format = Format::detect($bytes)) {
-            Format::DOCX => (new DocxReader(refuseTrackedChanges: $refuse, preserveTrackedChanges: $preserve))->read($bytes),
+            Format::DOCX => (new DocxReader(refuseTrackedChanges: $refuse, preserveTrackedChanges: $preserve, maxRepeatedBytes: $repeated))->read($bytes),
             Format::ODT => (new OdtReader())->read($bytes),
             Format::RTF => (new RtfReader())->read($bytes),
             // A compound file: DocReader reads a Word document and names anything
@@ -485,7 +495,7 @@ final class Agent
     /**
      * Alias of {@see read()} for symmetry with {@see toBytes()}; same options.
      *
-     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool}  $options
+     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int}  $options
      * @return array<string, mixed>
      */
     public static function fromBytes(string $bytes, array $options = []): array

@@ -87,6 +87,37 @@ it('keeps a footnote mark that has only a picture or a break beside it', functio
     'mark, page break' => [NL_MARK . '<w:r><w:br w:type="page"/></w:r>', ['^', 'pageBreak']],
 ]);
 
+it('keeps a comment beside a table of contents', function (string $body, array $commented): void {
+    foreach ([[], ['preserveTrackedChanges' => true]] as $options) {
+        $doc = Agent::read(RawDocx::bytes(
+            strtr($body, ['[' => '<w:commentRangeStart w:id="1"/>', ']' => '<w:commentRangeEnd w:id="1"/>', '!' => '<w:r><w:commentReference w:id="1"/></w:r>']),
+            ['word/comments.xml' => RawDocx::part('comments', '<w:comment w:id="1" w:author="Ann">' . RawDocx::p(RawDocx::r('note')) . '</w:comment>')],
+            ['c' => ['comments', 'comments.xml']],
+        ), $options);
+        $on = [];
+        foreach ($doc['blocks'] as $block) {
+            foreach ($block['runs'] ?? [] as $run) {
+                if (isset($run['comments'])) {
+                    $on[] = $run['text'];
+                }
+            }
+        }
+
+        expect($on)->toBe($commented)
+            ->and(array_column($doc['blocks'], 'type'))->toContain('toc')
+            ->and($doc['comments'][0]['text'])->toBe('note')
+            ->and($doc)->not->toHaveKey('unrepresented')
+            ->and(Agent::validate($doc))->toBe([]);
+    }
+})->with([
+    'on the text before' => [RawDocx::p('[' . RawDocx::r('before') . ']!' . nlToc()), ['before']],
+    'on the text after' => [RawDocx::p(nlToc() . '[' . RawDocx::r('after') . ']!'), ['after']],
+    'on the text both sides' => [RawDocx::p('[' . RawDocx::r('before') . nlToc() . RawDocx::r('after') . ']!'), ['before', 'after']],
+    'a point after it' => [RawDocx::p(nlToc() . '!'), ['']],
+    'a point before it' => [RawDocx::p('!' . nlToc()), ['']],
+    'after one that ends in another paragraph' => [RawDocx::p('[' . RawDocx::r('before') . ']!' . nlToc(false)) . RawDocx::p(RawDocx::r('entry') . '<w:r>' . nlField('end') . '</w:r>' . RawDocx::r('after')), ['before']],
+]);
+
 it('drops and counts a page break inside a footnote', function (string $note): void {
     $doc = nlRead(RawDocx::p(RawDocx::r('x') . NL_MARK), $note);
 

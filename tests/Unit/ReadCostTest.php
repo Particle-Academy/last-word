@@ -100,7 +100,7 @@ it('repeats a header or footnote only so often, and counts the rest', function (
         ->and(array_column($doc['unrepresented'], 'kind'))->toContain($kind)
         ->and(array_column($doc['unrepresented'], 'where'))->toContain($where);
 })->with([
-    'headers' => [fn () => rcHeaders(1500), '/blocks/237/page/header', 'layout-not-preserved'],
+    'headers' => [fn () => rcHeaders(1500), '/blocks/303/page/header', 'layout-not-preserved'],
     'footnotes' => [fn () => rcFootnotes(1500), '/blocks', 'structure-not-recovered'],
 ]);
 

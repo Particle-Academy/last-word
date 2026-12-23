@@ -553,9 +553,19 @@ PNG's image data goes into the PDF unchanged. fine-print's
 
 - **Blocks nest only so deep** (`nesting_too_deep`): the quotes (2 each), tables
   (3) and text boxes (9) around a block may add up to 240, so 120 quotes or 80
-  tables. A file nested deeper is refused when it is read.
-- **`read()` repeats at most 20 MB** of headers, footers, footnotes and charts
-  shown more than once; past that, copies are left out and counted.
+  tables, in the body and inside a header, footer or footnote alike. The limit is
+  fixed, tied to what a .docx reader can open again; there is no option for it.
+  `validate()` refuses more, `validateAndRepair()` flattens it, and `read()`
+  flattens it and counts it (`nested-block`). A file whose XML nests past what
+  the parser takes is refused.
+- **`read()` limits repeats.** A header, footer, footnote or chart shown more than
+  once is a copy in the model each time. The copies after the first may add
+  20,000,000 bytes together (compact JSON, image data left out); past that they
+  are left out and counted in `unrepresented`. For a long document you trust,
+  raise it: `Agent::read($docx, ['maxRepeatedBytes' => 100_000_000])`.
+- **A further mark on the same footnote has no tracked changes.** With
+  `preserveTrackedChanges` the first mark keeps them; the others hold the text
+  with the changes accepted, counted as `tracked-change`.
 - **Validate before writing.** `toBytes()` throws `SchemaException` on an
   invalid document; run `validateAndRepair()` and write its `schema` when `ok`
   is true.
