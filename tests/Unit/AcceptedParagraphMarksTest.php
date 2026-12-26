@@ -145,3 +145,47 @@ it('keeps no empty paragraph anywhere else', function (): void {
     expect(apmTexts(Agent::read(RawDocx::bytes($body))))->toBe(['one', 'two'])
         ->and(apmTexts(Agent::read(RawDocx::bytes($body), ['preserveTrackedChanges' => true])))->toBe(['one', 'two']);
 });
+
+it('describes the blocks and the words of the same view (#11)', function () {
+    $mark = ['delete' => ['id' => 'r1', 'author' => 'A']];
+    $doc = ['title' => 'T', 'blocks' => [
+        ['type' => 'paragraph', 'runs' => [['text' => 'one ']], 'revision' => $mark],
+        ['type' => 'paragraph', 'runs' => [['text' => 'two']]],
+        ['type' => 'heading', 'level' => 1, 'runs' => [['text' => 'three']]],
+    ]];
+
+    expect(Agent::validate($doc))->toBe([]);
+    $text = Agent::describe($doc);
+
+    // Accepting joins the first two paragraphs into one.
+    expect($text)->toContain('Blocks: 2'."\n")->toContain('Block types: 1 paragraph, 1 heading')->toContain('Words: 4')->toContain('Tracked changes: 1');
+
+    unset($doc['blocks'][0]['revision']);
+    expect(Agent::describe($doc))->toContain('Blocks: 3'."\n")->toContain('Block types: 2 paragraph, 1 heading');
+});
+
+it('keeps a bookmark whose text was deleted, as a point (#10)', function (string $kind) {
+    $by = ['id' => 'r1', 'author' => 'A'];
+    $gone = ['text' => 'gone', 'bookmark' => 'results', 'revision' => ['delete' => $by]];
+    $blocks = match ($kind) {
+        'beside text' => [['type' => 'paragraph', 'runs' => [['text' => 'keep '], $gone]]],
+        'alone' => [['type' => 'paragraph', 'runs' => [$gone]]],
+        'with its paragraph mark' => [['type' => 'paragraph', 'runs' => [$gone], 'revision' => ['delete' => ['id' => 'r2'] + $by]]],
+        'in a list' => [['type' => 'list', 'items' => [['runs' => [$gone]], ['runs' => [['text' => 'item']]]]]],
+    };
+    $doc = ['title' => 'T', 'blocks' => [...$blocks, ['type' => 'paragraph', 'runs' => [['text' => 'see', 'link' => '#results']]]]];
+    expect(Agent::validate($doc))->toBe([]);
+
+    $read = Agent::read(Agent::toBytes($doc));
+    $json = json_encode($read['blocks'], JSON_THROW_ON_ERROR);
+
+    expect($json)->toContain('{"text":"","bookmark":"results"}')->toContain('"link":"#results"')->not->toContain('gone')
+        ->and($read)->not->toHaveKey('unrepresented')
+        ->and(Agent::validate($read))->toBe([]);
+
+    // The bridges carry no bookmark and must say so, deleted text or not.
+    foreach ([Agent::toMarkdownWithReport($doc), Agent::toPortable($doc)['content']] as $out) {
+        expect(json_encode($out))->not->toContain('gone')
+            ->and(array_column($out['report']['dropped'], 'kind'))->toContain('link');
+    }
+})->with(['beside text', 'alone', 'with its paragraph mark', 'in a list']);

@@ -1077,6 +1077,12 @@ final class Revisions
             if (is_array($run) && array_key_exists('revision', $run)) {
                 $rev = is_array($run['revision']) ? $run['revision'] : [];
                 if (array_key_exists('delete', $rev) || array_key_exists('moveFrom', $rev)) {
+                    // The text goes; a bookmark on it stays as a point where it was,
+                    // as in Word, so a link to it still has somewhere to go (#10).
+                    if (is_string($run['bookmark'] ?? null)) {
+                        $out[] = ['text' => '', 'bookmark' => $run['bookmark']];
+                    }
+
                     continue;
                 }
                 unset($run['revision']);

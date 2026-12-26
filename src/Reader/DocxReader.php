@@ -3157,6 +3157,53 @@ final class DocxReader
     }
 
     /**
+     * A `w:bookmarkStart` or `w:bookmarkEnd` as the marker {@see resolveBookmarks()}
+     * turns back into a run, or nothing. Body bookmarks only.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function bookmarkMarker(DOMElement $node): array
+    {
+        if ($this->inBand || $this->inFootnote || $this->inTextBox) {
+            return [];
+        }
+        $id = (string) $this->wAttr($node, 'id');
+        if ($node->localName === 'bookmarkEnd') {
+            // Only the end of a bookmark that was read: a hidden one's
+            // (_GoBack) must not cut a user bookmark's range.
+            return isset($this->bookmarkIds[$id]) ? [['__bookmark' => 'end', 'id' => $id]] : [];
+        }
+        $name = (string) $this->wAttr($node, 'name');
+        if (isset($this->bookmarkIds[$id]) || !$this->acceptBookmark($name)) {
+            return [];
+        }
+        $this->bookmarkIds[$id] = true;
+
+        return [['__bookmark' => 'start', 'id' => $id, 'name' => $name]];
+    }
+
+    /**
+     * The bookmark markers inside a deletion the default read drops. Runs are not
+     * looked into: what they hold (a picture, a text box) is gone with them.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function bookmarksIn(DOMElement $container): array
+    {
+        $markers = [];
+        foreach ($container->childNodes as $node) {
+            if (!($node instanceof DOMElement) || $node->localName === 'r') {
+                continue;
+            }
+            array_push($markers, ...($node->localName === 'bookmarkStart' || $node->localName === 'bookmarkEnd'
+                ? $this->bookmarkMarker($node)
+                : $this->bookmarksIn($node)));
+        }
+
+        return $markers;
+    }
+
+    /**
      * Whether a body bookmark of this name is read: a name the model takes
      * (Word's hidden `_` ones are not), not the reserved code-language prefix, not
      * a second of the same name ignoring case, and within the document's cap.
@@ -3640,8 +3687,11 @@ final class DocxReader
                         array_push($runs, ...$this->parseRevision($node, $link, $state));
                     } elseif ($node->localName === 'ins' || $node->localName === 'moveTo') {
                         array_push($runs, ...$this->parseInlineContainer($node, $link, $state));
+                    } else {
+                        // Accepted: a deletion's text is dropped, a move's source too (its text
+                        // is at its destination). A bookmark in it stays, as a point.
+                        array_push($runs, ...$this->bookmarksIn($node));
                     }
-                    // Accepted: a deletion's text is dropped, a move's source too (its text is at its destination).
 
                     break;
                 case 'moveFromRangeStart':
@@ -3653,22 +3703,7 @@ final class DocxReader
                     break;
                 case 'bookmarkStart':
                 case 'bookmarkEnd':
-                    // Body bookmarks only, as markers {@see resolveBookmarks()} turns
-                    // back into runs.
-                    if ($this->inBand || $this->inFootnote || $this->inTextBox) {
-                        break;
-                    }
-                    $id = (string) $this->wAttr($node, 'id');
-                    if ($node->localName === 'bookmarkEnd') {
-                        // Only the end of a bookmark that was read: a hidden one's
-                        // (_GoBack) must not cut a user bookmark's range.
-                        if (isset($this->bookmarkIds[$id])) {
-                            $runs[] = ['__bookmark' => 'end', 'id' => $id];
-                        }
-                    } elseif (!isset($this->bookmarkIds[$id]) && $this->acceptBookmark((string) $this->wAttr($node, 'name'))) {
-                        $this->bookmarkIds[$id] = true;
-                        $runs[] = ['__bookmark' => 'start', 'id' => $id, 'name' => (string) $this->wAttr($node, 'name')];
-                    }
+                    array_push($runs, ...$this->bookmarkMarker($node));
 
                     break;
                 case 'pPr':

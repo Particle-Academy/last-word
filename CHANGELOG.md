@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **`describe()` counts blocks and words on the same view.** In a document with
+  tracked changes the words were those of the accepted text, but `Blocks` and
+  `Block types` still counted paragraphs that accepting joins or removes. Both now
+  describe the accepted text; the pending changes keep their own line.
+  **Consumer action:** none. A document without tracked changes reads the same.
+- **Accepting a deletion keeps the bookmark that was on it.** A deleted or
+  moved-away run took its `bookmark` with it, so a `link: "#name"` to it was
+  dropped by the default read, and `toMarkdown()` and `toPortable()` did not report
+  it. The bookmark now stays as a point (`text: ""`) where the text was, as in Word
+  after Accept All. **Consumer action:** none.
+
 ### Changed
 
 - Tests: the fancy-conformance pin moved from 0.70.0 to 0.71.0 (dev-only). No runtime change; nothing to do.

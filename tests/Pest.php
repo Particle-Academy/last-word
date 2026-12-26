@@ -242,3 +242,34 @@ function lwNormalizeRuns(array $runs): array
 
     return $merged;
 }
+
+/** The document the diff and reduce tests edit. */
+function lwOpsDoc(): array
+{
+    $p = static fn (string $text): array => ['type' => 'paragraph', 'runs' => [['text' => $text]]];
+
+    return [
+        'title' => 'Q3 review',
+        'blocks' => [
+            ['type' => 'heading', 'level' => 1, 'runs' => [['text' => 'Q3 review']]],
+            $p('Revenue grew in every region.'),
+            $p('Costs held flat.'),
+            ['type' => 'list', 'items' => [
+                ['runs' => [['text' => 'North']], 'children' => [['runs' => [['text' => 'Enterprise']]]]],
+                ['runs' => [['text' => 'South']]],
+            ]],
+            ['type' => 'table', 'rows' => [
+                ['header' => true, 'cells' => [['blocks' => [$p('Region')]], ['blocks' => [$p('Revenue')]]]],
+                ['cells' => [['blocks' => [$p('North')]], ['blocks' => [$p('1,250,000')]]]],
+            ]],
+            ['type' => 'quote', 'blocks' => [$p('Best quarter yet.'), $p('— the CFO')]],
+            ['type' => 'hr'],
+            $p('Next steps follow.'),
+        ],
+    ];
+}
+
+function lwP(string $text): array
+{
+    return ['type' => 'paragraph', 'runs' => [['text' => $text]]];
+}

@@ -546,14 +546,18 @@ final class Agent
         $title = (string) ($doc['title'] ?? 'Untitled');
         $blocks = is_array($doc['blocks'] ?? null) ? $doc['blocks'] : [];
 
+        // What a reader of the document sees: with every tracked change accepted. The
+        // blocks and the words are counted on the same view (#11); the pending
+        // changes have their own line below.
+        $view = \LastWord\Schema\Revisions::present($doc) ? self::accepted($doc) : $doc;
+        $words = self::countWords($view);
+        $shown = is_array($view['blocks'] ?? null) ? $view['blocks'] : [];
+
         $counts = [];
-        foreach ($blocks as $block) {
+        foreach ($shown as $block) {
             $type = is_array($block) ? (string) ($block['type'] ?? 'unknown') : 'unknown';
             $counts[$type] = ($counts[$type] ?? 0) + 1;
         }
-
-        // Words a reader of the document sees: with every tracked change accepted.
-        $words = self::countWords(\LastWord\Schema\Revisions::present($doc) ? self::accepted($doc) : $doc);
 
         $lines = ["Document: {$title}"];
         // A document whose page setup changes partway, as fine-print's describe() says it.
@@ -569,7 +573,7 @@ final class Agent
         if (max($columnCounts) > 1 || isset($counts['columnBreak']) || $continuous > 0) {
             $lines[] = 'Columns: ' . implode(', ', $columnCounts) . ' (by stretch); column breaks: ' . ($counts['columnBreak'] ?? 0) . '; continuous breaks: ' . $continuous;
         }
-        $lines[] = 'Blocks: ' . count($blocks);
+        $lines[] = 'Blocks: ' . count($shown);
         if (!empty($counts)) {
             $parts = [];
             foreach ($counts as $type => $n) {
@@ -596,8 +600,8 @@ final class Agent
             }
         }
         if ($bookmarks !== [] || $links > 0 || $fields > 0) {
-            $shown = implode(', ', array_slice($bookmarks, 0, 10)) . (count($bookmarks) > 10 ? ', ...' : '');
-            $lines[] = 'Bookmarks: ' . count($bookmarks) . ($bookmarks !== [] ? " ({$shown})" : '') . "; internal links: {$links}; fields: {$fields}";
+            $names = implode(', ', array_slice($bookmarks, 0, 10)) . (count($bookmarks) > 10 ? ', ...' : '');
+            $lines[] = 'Bookmarks: ' . count($bookmarks) . ($bookmarks !== [] ? " ({$names})" : '') . "; internal links: {$links}; fields: {$fields}";
         }
 
         // A header or footer that holds blocks (last-word#6) -- a letterhead's
