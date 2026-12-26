@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-26
+
 ### Fixed
 
 - **`describe()` counts blocks and words on the same view.** In a document with
