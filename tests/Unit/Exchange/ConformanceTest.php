@@ -212,13 +212,19 @@ function lwxLastWordConstraint(string $path): array
     return array_intersect_key($node, array_flip(['type', 'pattern', 'enum', 'minimum', 'maximum', 'exclusiveMinimum']));
 }
 
+/**
+ * Properties last-word has that the pinned suite does not list yet, by definition.
+ * The suite gains `styles` with the release that ships it; then this goes.
+ */
+const LWX_AHEAD = ['document' => ['styles']];
+
 it('satisfies the last-word half of every doc-model/shared row', function (): void {
     $cases = Conformance::cases('doc-model/shared');
     $passed = 0;
     $failed = [];
     foreach ($cases as $case) {
         if ($case['fn'] === 'compare') {
-            $want = array_merge($case['expected']['both'], $case['expected']['lastWordOnly']);
+            $want = array_values(array_unique(array_merge($case['expected']['both'], $case['expected']['lastWordOnly'], LWX_AHEAD[$case['input']['def']] ?? [])));
             sort($want, SORT_STRING);
             $got = lwxLastWordFields($case['input']['def']);
         } else {

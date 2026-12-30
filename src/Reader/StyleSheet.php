@@ -97,6 +97,18 @@ final class StyleSheet
         return $id !== null && ($this->styles[$id]['type'] ?? null) === 'paragraph' ? $id : $this->defaultStyle;
     }
 
+    /** The style of a type with this name, whatever its id and its letters' case, else the one with this id; null for neither. */
+    public function find(string $type, string $name, string $id): ?string
+    {
+        foreach ($this->styles as $key => $style) {
+            if ($style['type'] === $type && strtolower($style['name']) === $name) {
+                return (string) $key;
+            }
+        }
+
+        return ($this->styles[$id]['type'] ?? null) === $type ? $id : null;
+    }
+
     /** The heading level a style's name gives it ("heading 1", whatever its id), or null. */
     public function headingLevel(?string $id): ?int
     {

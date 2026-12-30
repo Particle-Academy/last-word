@@ -58,6 +58,13 @@ final class Repairer
             $doc = $this->repairMeta($doc);
         }
 
+        if (array_key_exists('styles', $doc)) {
+            $doc['styles'] = Styles::repair($doc['styles'], $this->notes);
+            if ($doc['styles'] === null) {
+                unset($doc['styles']);
+            }
+        }
+
         if (!isset($doc['blocks']) || !is_array($doc['blocks']) || !array_is_list($doc['blocks'])) {
             $doc['blocks'] = [];
             $this->note('blocks', 'defaulted missing/invalid "blocks" to []');

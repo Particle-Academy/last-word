@@ -91,6 +91,9 @@ final class Validator
             $errors[] = self::error('defaultFont', 'defaultFont must be a font family name');
         }
         $this->validateNumber($doc['defaultSize'] ?? null, 'defaultSize', 'defaultSize', $errors, true);
+        if (isset($doc['styles'])) {
+            array_push($errors, ...Styles::validate($doc['styles']));
+        }
 
         $this->bandMedia = 0;
         $this->bandImages = [];

@@ -400,6 +400,9 @@ pages are the same on every machine, and this matches them: on the shared
 fixtures, the page count, every page start and every measured line agree
 exactly.
 
+A document's `styles` are measured too, but the viewer does not draw them yet: with `styles`, the page
+count is the file's, not the viewer's.
+
 ```php
 $l = Agent::layout($doc);                       // or Agent::layout($doc, $writeOptions)
 // MOIC's letterhead memo (tests/fixtures/layout/viewer-agreement.json, "memo-letterhead"):
@@ -613,13 +616,61 @@ and footnotes (any ids; Word's own separators skipped).
 Unknown constructs degrade to plain paragraphs — the reader never throws
 on strange XML.
 
+### Sizes and spacing
+
+A document's `styles` set the size and spacing of each kind of text once, instead of on every block:
+
+```json
+{
+  "defaultSize": 11,
+  "styles": {
+    "heading1": { "size": 20, "spaceBefore": 18, "spaceAfter": 9 },
+    "paragraph": { "spaceAfter": 6, "lineHeight": 1.15 },
+    "list": { "spaceAfter": 3, "indentLeft": 18 }
+  },
+  "blocks": []
+}
+```
+
+In points; `lineHeight` is a multiple. What you leave out keeps its default, and these defaults are the
+same in the PHP, Node and Python packages:
+
+| Key | `size` | `spaceBefore` | `spaceAfter` | `lineHeight` | `indentLeft` | `indentRight` |
+|---|---|---|---|---|---|---|
+| `title` | 28 | 0 | 12 | 1.079 | | |
+| `heading1` to `heading6` | 18, 16, 14, 13, 12, 11 | 12 | 6 | 1.079 | | |
+| `paragraph` | `defaultSize` (11) | 0 | 8 | 1.079 | | |
+| `list` | `defaultSize` | 0 | 0 | the paragraph's | 36 a level | |
+| `quote` | `defaultSize` | the paragraph's | the paragraph's | the paragraph's | 36 | 0 |
+| `codeBlock` | 10 | 0 | 0 | 1 | 0 | 0 |
+| `inlineCode` | 10 | | | | | |
+| `footnote` | 10 | 0 | 0 | 1 | | |
+
+`Agent::styles($doc)` answers with every one of these values as the document is written, and `Agent::styles()` with the
+defaults. The answer has the shape of `styles`: show it in a settings form, change a value, set it back.
+
+- **A block or a run wins over `styles`, and `styles` win over the default.**
+- Body text has no `size` here: `defaultSize` is that setting. `paragraph` also covers table cells and
+  the text of headers and footers that hold blocks.
+- List items touch, and the space after the last one is the paragraph's, until the list's `spaceBefore` or
+  `spaceAfter` is more than 0. Then every item has both.
+- `title` changes the Title style in the file. No title is put on the page by itself, so nothing else shows it.
+- An unknown key or a value Word does not take (a size outside 1 to 1638, a space or indent outside 0 to
+  1584, a line outside 0.06 to 132) is refused, and dropped by repair.
+- **With a `template`, its own styles win where `styles` say nothing.** What `styles` do say is written on the
+  paragraphs and runs themselves, because the template's styles are copied byte for byte. Such a file reads
+  back with the values on its blocks, not in `styles`.
+- `read()` returns the sizes and spacing of a file's own styles here, once, where they are not the defaults.
+- Page margins are set in `page.margins`.
+
 ### Formatting that comes from styles
 
 Most Word documents are set by their styles. `read()` works out what each paragraph and run ends
 up with: the document defaults, the theme's fonts, the table style, the paragraph style and
 everything it is based on, the list level, the character style, then what the text states itself. A
 value is returned only where it differs from what the writer would use unasked, so a plain document
-stays short. Written back, the document looks like the file.
+stays short. The size and spacing of the file's own styles come back once, in `styles`. Written back, the
+document looks like the file.
 
 `false` is a real value for `bold`, `italic`, `underline` and `keepNext`: a heading that is not bold
 reads as `bold: false`, because the writer's headings are bold.
@@ -637,13 +688,13 @@ What is still lost without a report:
 
 - empty paragraphs, and with them the height of an empty table cell;
 - the gap between a paragraph's border and its text;
-- the look of code blocks: a code block is always written in this package's own style;
+- the font and colours of code blocks: only their size and spacing are kept, in `styles`;
 - the bullet characters and number formats of a list;
 - a table no wider than what it holds: it is written as wide as the text column;
 - frames.
 
-The names of the styles are not kept either: the look is on the text itself. To keep a house style as
-styles, write onto it as a `template`.
+Styles of the file's own making are not kept by name: their look is on the text itself. To keep a house
+style as styles, write onto it as a `template`.
 
 ### Mixed pages
 

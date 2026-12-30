@@ -12,7 +12,7 @@ use LastWord\Tests\Support\RawDocx;
  * shared with the Node and Python packages, byte for byte; each pins its sha256.
  */
 
-const SF_SHA256 = 'e3f4bc353f89981d301072fa4129e98da7dc4983e9625b6e8d625d7d209746ca';
+const SF_SHA256 = '3de11b1f84428d6b8caf3b7b496e46985a3244631a72efe1b5329e079c6e61f4';
 
 function sfFixture(): string
 {
@@ -71,8 +71,9 @@ it('keeps styled text through a tracked change, and gives it back when the chang
         . '<w:r><w:rPr><w:b/><w:sz w:val="20"/><w:rPrChange w:id="2" w:author="A"><w:rPr/></w:rPrChange></w:rPr><w:t>x</w:t></w:r></w:p>']), ['preserveTrackedChanges' => true]);
     $block = $read['blocks'][0];
 
-    expect($block['runs'][0]['revision']['format']['from'])->toEqual(['bold' => false, 'color' => '#AA0000', 'size' => 25])
-        ->and($block['revision']['format']['from'])->toEqual(['spaceBefore' => 10, 'spaceAfter' => 0, 'lineHeight' => 1, 'keepNext' => false])
+    expect($block['runs'][0]['revision']['format']['from'])->toEqual(['bold' => false, 'color' => '#AA0000'])
+        ->and($block['revision']['format']['from'])->toEqual(['keepNext' => false])
+        ->and($read['styles']['heading1'])->toEqual(['size' => 25, 'spaceBefore' => 10, 'spaceAfter' => 0, 'lineHeight' => 1])
         ->and(Agent::validate($read))->toBe([]);
 });
 

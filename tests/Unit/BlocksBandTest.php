@@ -56,18 +56,12 @@ function bbWalk(array $blocks): array
 
 // ─── Reading ────────────────────────────────────────────────────────────
 
-/** A paragraph as the letterhead's styles set it: its defaults say nothing of space, which is none, single spaced. */
-function bbStyled(array $paragraph): array
-{
-    return $paragraph + ['spaceAfter' => 0, 'lineHeight' => 1.0];
-}
-
 it('reads a letterhead header with a logo as blocks: the logo, then the text', function (): void {
     $read = Agent::read(Letterhead::bytes());
 
     expect($read['page']['header'])->toBe(['blocks' => [
         ['type' => 'image', 'src' => bbLogoSrc(), 'widthPx' => 144, 'heightPx' => 48],
-        bbStyled(bbPara(' ' . Letterhead::HEADER_TEXT)),
+        bbPara(' ' . Letterhead::HEADER_TEXT),
     ]]);
     // The logo is represented now, so nothing is reported about it.
     expect($read['unrepresented'])->toBe([Letterhead::PAPER_NOTE]);
@@ -78,8 +72,8 @@ it('reads a letterhead whose address sits in paragraphs under the logo', functio
 
     expect($read['page']['header']['blocks'])->toBe([
         ['type' => 'image', 'src' => bbLogoSrc(), 'widthPx' => 144, 'heightPx' => 48],
-        bbStyled(['type' => 'paragraph', 'runs' => [['text' => Letterhead::ADDRESS_LINES[0], 'size' => 9.0]], 'align' => 'right']),
-        bbStyled(['type' => 'paragraph', 'runs' => [['text' => Letterhead::ADDRESS_LINES[1], 'size' => 9.0]], 'align' => 'right']),
+        ['type' => 'paragraph', 'runs' => [['text' => Letterhead::ADDRESS_LINES[0], 'size' => 9.0]], 'align' => 'right'],
+        ['type' => 'paragraph', 'runs' => [['text' => Letterhead::ADDRESS_LINES[1], 'size' => 9.0]], 'align' => 'right'],
     ]);
 });
 
@@ -97,7 +91,7 @@ it('reads Word\'s page-number footer, wrapped in a content control, as blocks wi
     $read = Agent::read(Letterhead::bytes(['pageFooter' => true]));
 
     expect($read['page']['footer'])->toBe(['blocks' => [
-        bbStyled(['type' => 'paragraph', 'runs' => [['text' => 'Page {page} of {pages}']], 'align' => 'center']),
+        ['type' => 'paragraph', 'runs' => [['text' => 'Page {page} of {pages}']], 'align' => 'center'],
     ]]);
 });
 
@@ -107,12 +101,12 @@ it('reports only what even blocks cannot hold', function (array $variant, array 
     expect($read['page']['header']['blocks'] ?? null)->toBe($blocks);
     expect($read['unrepresented'] ?? [])->toBe([...$unrepresented, Letterhead::PAPER_NOTE]);
 })->with([
-    'a GIF logo (outside the image block)' => [['gifLogo' => true], [bbStyled(bbPara(' ' . Letterhead::HEADER_TEXT))], [['where' => '/page/header', 'kind' => 'image', 'count' => 1]]],
-    'an SVG named .png (fails the magic bytes)' => [['pngNamedSvg' => true], [bbStyled(bbPara(' ' . Letterhead::HEADER_TEXT))], [['where' => '/page/header', 'kind' => 'image', 'count' => 1]]],
-    'an externally linked logo (never fetched)' => [['externalImage' => true], [bbStyled(bbPara(' ' . Letterhead::HEADER_TEXT))], [['where' => '/page/header', 'kind' => 'image', 'count' => 1]]],
+    'a GIF logo (outside the image block)' => [['gifLogo' => true], [bbPara(' ' . Letterhead::HEADER_TEXT)], [['where' => '/page/header', 'kind' => 'image', 'count' => 1]]],
+    'an SVG named .png (fails the magic bytes)' => [['pngNamedSvg' => true], [bbPara(' ' . Letterhead::HEADER_TEXT)], [['where' => '/page/header', 'kind' => 'image', 'count' => 1]]],
+    'an externally linked logo (never fetched)' => [['externalImage' => true], [bbPara(' ' . Letterhead::HEADER_TEXT)], [['where' => '/page/header', 'kind' => 'image', 'count' => 1]]],
     'a VML picture' => [['vmlSrc' => true], [
         ['type' => 'image', 'src' => 'data:image/png;base64,' . base64_encode(Letterhead::logoPng()), 'widthPx' => 144, 'heightPx' => 48],
-        bbStyled(bbPara(' ' . Letterhead::HEADER_TEXT)),
+        bbPara(' ' . Letterhead::HEADER_TEXT),
     ], [['where' => '/page/header', 'kind' => 'image', 'count' => 1]]],
 ]);
 
@@ -120,7 +114,7 @@ it('does not read a header image over the media cap', function (): void {
     ini_set('memory_limit', '512M');
     $read = Agent::read(Letterhead::bytes(['oversizedLogo' => true]));
 
-    expect($read['page']['header']['blocks'])->toBe([bbStyled(bbPara(' ' . Letterhead::HEADER_TEXT))]);
+    expect($read['page']['header']['blocks'])->toBe([bbPara(' ' . Letterhead::HEADER_TEXT)]);
     expect($read['unrepresented'])->toBe([['where' => '/page/header', 'kind' => 'image', 'count' => 1], Letterhead::PAPER_NOTE]);
 });
 

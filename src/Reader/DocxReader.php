@@ -14,6 +14,7 @@ use LastWord\Exceptions\TrackedChangesRefused;
 use LastWord\Schema\Revisions;
 use LastWord\Schema\Schema;
 use LastWord\Schema\Shapes;
+use LastWord\Schema\Styles;
 use LastWord\Writer\DocxWriter;
 use LastWord\Writer\TemplateSection;
 use RuntimeException;
@@ -312,6 +313,26 @@ final class DocxReader
 
     /** The theme part, whose fonts the styles name. */
     private ?string $themeXml = null;
+
+    /** Each entry of `styles`: what kind of style, its name in Word and the id the writer gives it. The paragraph first, as others follow it. */
+    private const STYLE_NAMES = [
+        'paragraph' => ['paragraph', 'normal', 'Normal'],
+        'title' => ['paragraph', 'title', 'Title'],
+        'heading1' => ['paragraph', 'heading 1', 'Heading1'],
+        'heading2' => ['paragraph', 'heading 2', 'Heading2'],
+        'heading3' => ['paragraph', 'heading 3', 'Heading3'],
+        'heading4' => ['paragraph', 'heading 4', 'Heading4'],
+        'heading5' => ['paragraph', 'heading 5', 'Heading5'],
+        'heading6' => ['paragraph', 'heading 6', 'Heading6'],
+        'list' => ['paragraph', 'list paragraph', 'ListParagraph'],
+        'quote' => ['paragraph', 'quote', 'Quote'],
+        'codeBlock' => ['paragraph', 'code block', 'CodeBlock'],
+        'inlineCode' => ['character', 'inline code', 'InlineCode'],
+        'footnote' => ['paragraph', 'footnote text', 'FootnoteText'],
+    ];
+
+    /** How far the writer would indent each level of a list, and hang its number, in twips. @var array{0: int, 1: int} */
+    private array $listStep = [720, 360];
 
     /** The document's own default face: text in it is not code, whatever the face. */
     private string $defaultFont = StyleSheet::FONT;
@@ -1580,7 +1601,7 @@ final class DocxReader
      * The file's styles, and the styles the writer would give a document with the
      * same defaults. Returns those defaults, `defaultFont` and `defaultSize`: what
      * a paragraph with no style of its own is set in, where that is not what the
-     * writer uses unasked.
+     * writer uses unasked; and `styles`, the same for each style the model has.
      *
      * @return array<string, mixed>
      */
@@ -1606,9 +1627,89 @@ final class DocxReader
         if ($size !== 22) {
             $out['defaultSize'] = self::tidy($size / 2);
         }
+        $styles = $this->fileStyles($out);
+        if ($styles !== []) {
+            $out['styles'] = $styles;
+        }
+        $step = Styles::units('indentLeft', Styles::effective($out)['list']['indentLeft']);
+        $this->listStep = [$step, min(DocxWriter::LIST_HANGING, $step)];
         $this->own = new StyleSheet(PartXml::textDom(DocxWriter::ownStyles($out))->documentElement);
 
         return $out;
+    }
+
+    /**
+     * The document's `styles`: the size and spacing of each style the file defines
+     * and the model has, where it is not the default. Said once here, a value is
+     * not repeated on the blocks. One the model does not take (a line of an exact
+     * height, a space past Word's own limit) is left to the blocks to say.
+     *
+     * @param  array<string, mixed>  $defaults
+     * @return array<string, array<string, int|float>>
+     */
+    private function fileStyles(array $defaults): array
+    {
+        $out = [];
+        foreach (self::STYLE_NAMES as $style => [$type, $name, $id]) {
+            $found = $style === 'paragraph' ? null : $this->sheet->find($type, $name, $id);
+            if ($found === null && $style !== 'paragraph') {
+                continue;
+            }
+            $p = $type === 'character' ? [] : $this->sheet->paragraph($found, [], []);
+            $r = $type === 'character' ? $this->sheet->run(null, $found, [], '', []) : $this->sheet->run($found, null, [], '', []);
+            $is = [
+                'size' => $r['sz'] ?? StyleSheet::SIZE,
+                'spaceBefore' => ($p['beforeAuto'] ?? false) ? null : ($p['before'] ?? 0),
+                'spaceAfter' => ($p['afterAuto'] ?? false) ? null : ($p['after'] ?? 0),
+                'lineHeight' => ($p['lineRule'] ?? 'auto') === 'auto' ? ($p['line'] ?? 240) : null,
+                'indentLeft' => $p['left'] ?? 0,
+                'indentRight' => $p['right'] ?? 0,
+            ];
+            if ($style === 'list') {
+                $is['indentLeft'] = $this->fileListStep();
+                if ($p['contextualSpacing'] ?? false) {
+                    $is['spaceBefore'] = $is['spaceAfter'] = 0; // items that touch, as the writer's do
+                }
+            }
+            $was = Styles::effective(['styles' => $out] + $defaults)[$style];
+            foreach (array_keys(Styles::DEFAULTS[$style]) as $property) {
+                $units = $is[$property];
+                if ($units === null || $units === Styles::units($property, $was[$property])) {
+                    continue;
+                }
+                $value = match ($property) {
+                    'size' => self::tidy($units / 2),
+                    'lineHeight' => self::tidy(round($units / 240, 3)),
+                    default => self::points($units),
+                };
+                if (Styles::allowed($property, $value)) {
+                    $out[$style][$property] = $value;
+                }
+            }
+        }
+
+        // In the order the writer's table has them, whichever was read first.
+        return array_replace(array_intersect_key(Styles::DEFAULTS, $out), $out);
+    }
+
+    /** How far each level of the file's lists is indented past the one above it, when they all agree; else null. */
+    private function fileListStep(): ?int
+    {
+        $step = null;
+        foreach ($this->levels as $levels) {
+            foreach ($levels as $level => $p) {
+                if (!is_int($level) || $level > 5) {
+                    continue;
+                }
+                $left = $p['left'] ?? 0;
+                $step ??= $level === 0 ? $left : intdiv($left, $level + 1);
+                if ($left !== min(DocxWriter::MAX_INDENT, $step * ($level + 1))) {
+                    return null;
+                }
+            }
+        }
+
+        return $step;
     }
 
     /**
@@ -3497,6 +3598,7 @@ final class DocxReader
             'beforeSame' => ($is['contextualSpacing'] ?? false) && $this->sameStyle($style, $this->siblingBlock($p, true)),
         ];
         if ($numPr !== null && $this->sheet !== null) {
+            $this->para['first'] = !$this->isItem($this->siblingBlock($p, false));
             $this->para['last'] = !$this->isItem($this->siblingBlock($p, true));
         }
         $align = $this->alignOf($pPr);
@@ -3711,13 +3813,15 @@ final class DocxReader
                 unset($props[$key]);
             }
         }
-        if (!isset($props['spaceBefore']) && $space['before'] !== ($was['before'] ?? 0)) {
-            $props['spaceBefore'] = self::points($space['before']);
-        }
-        // The writer's list items touch until one of them says otherwise.
-        $touching = $item !== null && !$this->para['last'] && !isset($props['spaceBefore']);
-        if (!isset($props['spaceAfter']) && $space['after'] !== ($touching ? 0 : $was['after'])) {
-            $props['spaceAfter'] = self::points($space['after']);
+        // The writer's list items touch, and one that says either space has both.
+        $touch = $item !== null && ($was['contextualSpacing'] ?? false) && !isset($props['spaceBefore']) && !isset($props['spaceAfter']);
+        if (!$touch || $space['before'] !== ($this->para['first'] ? $was['before'] ?? 0 : 0) || $space['after'] !== ($this->para['last'] ? $was['after'] : 0)) {
+            if (!isset($props['spaceBefore']) && $space['before'] !== ($was['before'] ?? 0)) {
+                $props['spaceBefore'] = self::points($space['before']);
+            }
+            if (!isset($props['spaceAfter']) && ($space['after'] !== $was['after'] || $touch && !isset($props['spaceBefore']))) {
+                $props['spaceAfter'] = self::points($space['after']);
+            }
         }
 
         if (!isset($props['lineHeight'])) {
@@ -3734,14 +3838,14 @@ final class DocxReader
             }
         }
 
-        $left = $item !== null ? 720 * ($item[0] + 1) : ($was['left'] ?? 0);
+        $left = $item !== null ? min(DocxWriter::MAX_INDENT, $this->listStep[0] * ($item[0] + 1)) : ($was['left'] ?? 0);
         if (!isset($props['indentLeft']) && ($is['left'] ?? 0) !== $left && ($item === null || isset($is['left']))) {
             $props['indentLeft'] = self::points($is['left'] ?? 0);
         }
         if (!isset($props['indentRight']) && ($is['right'] ?? 0) !== ($was['right'] ?? 0)) {
             $props['indentRight'] = self::points($is['right']);
         }
-        $approximated = $approximated || ($is['first'] ?? 0) !== 0 && ($item === null || $is['first'] !== -360);
+        $approximated = $approximated || ($is['first'] ?? 0) !== 0 && ($item === null || $is['first'] !== -$this->listStep[1]);
 
         $keeps = $is['keepNext'] ?? false;
         if ($keeps !== ($was['keepNext'] ?? false)) {

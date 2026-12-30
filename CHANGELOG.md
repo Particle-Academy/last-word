@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Sizes and spacing are settings of the document.** A new optional `styles` object sets the size, the
+  space before and after, the line height and the indent of `title`, `heading1` to `heading6`,
+  `paragraph`, `list`, `quote`, `codeBlock`, `inlineCode` and `footnote`, once for the whole document:
+  `{"styles": {"heading1": {"size": 20}, "paragraph": {"spaceAfter": 6}}}`. The names and the defaults are
+  the same in the PHP, Node and Python packages. A block or run that says otherwise wins, and a
+  document without `styles` is written byte for byte as before. The README has the table.
+  **Consumer action:** none.
+- `Agent::styles($doc)` gives every size and space a document is written with, in the shape of `styles`, and
+  `Agent::styles()` the defaults, for a settings form.
+
 ### Security
 
 - **A small hostile file or text can no longer keep a reader busy.** Time once grew with the
@@ -31,6 +43,8 @@
   table styles, everything they are based on and the levels of a list are resolved, and a value is
   returned where it differs from what the writer uses unasked. A document this package wrote reads as before.
   What you may see that you did not:
+  - `styles` (new, see above) with the size and spacing of the file's own headings, body text, lists, quotes
+    and so on, where they are not the defaults. Blocks carry only what differs from that.
   - runs, paragraphs, headings, tables and cells with more of the keys they already had (`size`, `font`,
     `color`, `spaceAfter`, `borders`, `cellPadding`, `shading` and so on), and `defaultFont` and
     `defaultSize` from the default paragraph style. A file that names no font or size at all is in Times
@@ -45,7 +59,7 @@
     for what the model cannot hold. The README lists it.
 
   **Consumer action:** none to write a document back; it now looks like the file. If you want your own look
-  on a document you read, drop the formatting keys, `defaultFont` and `defaultSize` before you write it.
+  on a document you read, drop the formatting keys, `styles`, `defaultFont` and `defaultSize` before you write it.
 - **BREAKING: a list item's paragraph properties are written.** `align`, `spaceBefore`, `spaceAfter`,
   `lineHeight`, `indentLeft`, `indentRight`, `keepNext`, `shading` and `borders` on an item were
   accepted and then ignored. They are now written and read back. **Consumer action:** remove them from

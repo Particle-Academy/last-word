@@ -11,6 +11,7 @@ use LastWord\Schema\RunWalk;
 use LastWord\Schema\Revisions;
 use LastWord\Schema\Schema;
 use LastWord\Schema\Shapes;
+use LastWord\Schema\Styles;
 use RuntimeException;
 use ZipArchive;
 
@@ -334,6 +335,28 @@ final class DocxWriter
     /** Word's largest page-border `w:space`, in points (ECMA-376 17.6.10). */
     private const PAGE_BORDER_MAX_SPACE = 31;
 
+    /** How far a list's number or bullet hangs out from its text, in twips. */
+    public const LIST_HANGING = 360;
+
+    /** The furthest Word indents, in twips. */
+    public const MAX_INDENT = 31680;
+
+    /** The style each entry of `styles` stands for. */
+    private const STYLE_IDS = [
+        'title' => 'Title', 'heading1' => 'Heading1', 'heading2' => 'Heading2', 'heading3' => 'Heading3', 'heading4' => 'Heading4',
+        'heading5' => 'Heading5', 'heading6' => 'Heading6', 'paragraph' => 'Normal', 'list' => 'ListParagraph', 'quote' => 'Quote',
+        'codeBlock' => 'CodeBlock', 'inlineCode' => 'InlineCode', 'footnote' => 'FootnoteText',
+    ];
+
+    /** Every size and space this document is written with ({@see Styles::effective()}). @var array<string, array<string, int|float>> */
+    private array $styles = [];
+
+    /** What of those its `styles` say. @var array<string, array<string, int|float>> */
+    private array $given = [];
+
+    /** The document's default size, in half-points. */
+    private int $defaultHalfPoints = 22;
+
     /** A band's default type: small and muted, so it frames the page rather than competing with it. */
     private const BAND_SIZE_PT = 9;
 
@@ -446,6 +469,7 @@ final class DocxWriter
             }
         }
         $this->startRevisions($doc);
+        $this->useStyles($doc);
 
         $hasTitle = array_key_exists('title', $doc);
         // meta.author (0.16.0) is dc:creator, beside the title in the core
@@ -1520,6 +1544,7 @@ final class DocxWriter
     private function renderHeading(array $block): string
     {
         $level = max(1, min(6, (int) ($block['level'] ?? 1)));
+        $block = $this->styledOver($block, 'heading' . $level);
 
         // A heading is a paragraph and takes the same properties. Without
         // that, a section label that needed spacing or alignment had to be a
@@ -1601,6 +1626,10 @@ final class DocxWriter
     /** @param  array<string, mixed>  $block */
     private function renderParagraph(array $block, ?string $styleOverride = null): string
     {
+        $block = $this->styledOver($block, match ($styleOverride) {
+            'Quote' => 'quote', 'FootnoteText' => 'footnote', default => 'paragraph',
+        });
+
         return '<w:p>' . $this->revisedPPr($block, $styleOverride)
             . $this->renderRuns($block['runs'] ?? [])
             . '</w:p>';
@@ -1628,6 +1657,7 @@ final class DocxWriter
             if (!is_array($item)) {
                 continue;
             }
+            $item = $this->styledOver($item, 'list');
             $xml .= '<w:p><w:pPr>'
                 . self::pPrInner($item, 'ListParagraph', '<w:numPr><w:ilvl w:val="' . $lvl . '"/><w:numId w:val="' . $numId . '"/></w:numPr>')
                 . $this->markRevisionXml($item)
@@ -1894,10 +1924,15 @@ final class DocxWriter
             ? self::SDT_TAG_CODE . ':' . $language
             : self::SDT_TAG_CODE;
 
+        // Onto a template with a code style of its own, `styles` are said here.
+        $asked = $this->overTemplate('codeBlock');
+        $rPr = isset($asked['size']) ? '<w:rPr>' . self::rPrInner(['size' => $asked['size']]) . '</w:rPr>' : '';
+        $pPr = self::pPrInner($asked, 'CodeBlock') . (($asked['spaceBefore'] ?? 0) > 0 || ($asked['spaceAfter'] ?? 0) > 0 ? '<w:contextualSpacing/>' : '');
+
         $body = '';
         foreach ($lines as $line) {
-            $run = $line === '' ? '' : '<w:r><w:t xml:space="preserve">' . Xml::text($line) . '</w:t></w:r>';
-            $body .= '<w:p><w:pPr><w:pStyle w:val="CodeBlock"/></w:pPr>' . $run . '</w:p>';
+            $run = $line === '' ? '' : '<w:r>' . $rPr . '<w:t xml:space="preserve">' . Xml::text($line) . '</w:t></w:r>';
+            $body .= '<w:p><w:pPr>' . $pPr . '</w:pPr>' . $run . '</w:p>';
         }
 
         return '<w:sdt><w:sdtPr><w:alias w:val="Code"/><w:tag w:val="' . Xml::attr($tag) . '"/></w:sdtPr>'
@@ -3027,6 +3062,7 @@ final class DocxWriter
     {
         $writer = new self();
         $writer->footnotes = [[]];
+        $writer->useStyles($doc);
 
         return $writer->buildStyles($doc);
     }
@@ -3078,14 +3114,130 @@ final class DocxWriter
         $font = is_string($doc['defaultFont'] ?? null) && $doc['defaultFont'] !== ''
             ? Xml::attr($doc['defaultFont'])
             : 'Calibri';
-        $size = self::halfPoints($doc['defaultSize'] ?? null) ?? 22;
+        $size = $this->defaultHalfPoints;
+        $paragraph = Styles::DEFAULTS['paragraph'];
 
         return '<w:docDefaults>'
             . '<w:rPrDefault><w:rPr><w:rFonts w:ascii="' . $font . '" w:hAnsi="' . $font . '"'
             . ' w:eastAsia="' . $font . '" w:cs="' . $font . '"/>'
             . '<w:sz w:val="' . $size . '"/><w:szCs w:val="' . $size . '"/></w:rPr></w:rPrDefault>'
-            . '<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault>'
+            . '<w:pPrDefault><w:pPr><w:spacing w:after="' . Styles::units('spaceAfter', $paragraph['spaceAfter']) . '" w:line="' . Styles::units('lineHeight', $paragraph['lineHeight']) . '" w:lineRule="auto"/></w:pPr></w:pPrDefault>'
             . '</w:docDefaults>';
+    }
+
+    /**
+     * A style's own `w:spacing`, from {@see Styles}: what the style always says
+     * (`$always`), and every other value that is not the paragraph's, which is what
+     * a style would take from Normal. Onto a template only what `styles` asks for
+     * is added: the template's Normal is not ours to compare with.
+     *
+     * @param  list<string>  $always
+     */
+    private function styleSpacing(string $style, array $always = []): string
+    {
+        $values = $this->styles[$style];
+        $out = '';
+        foreach (['spaceBefore' => 'before', 'spaceAfter' => 'after', 'lineHeight' => 'line'] as $property => $attribute) {
+            $units = Styles::units($property, $values[$property]);
+            $says = in_array($property, $always, true) || ($this->template?->hasStyles()
+                ? isset($this->given[$style][$property])
+                : $units !== Styles::units($property, $this->styles['paragraph'][$property]));
+            if ($says) {
+                $out .= ' w:' . $attribute . '="' . $units . '"' . ($attribute === 'line' ? ' w:lineRule="auto"' : '');
+            }
+        }
+
+        return $out === '' ? '' : '<w:spacing' . $out . '/>';
+    }
+
+    /** A style's own `w:ind`; the right side only when it has one. */
+    private function styleIndent(string $style, bool $always): string
+    {
+        $left = Styles::units('indentLeft', $this->styles[$style]['indentLeft']);
+        $right = Styles::units('indentRight', $this->styles[$style]['indentRight']);
+        $out = ($always || $left !== 0 ? ' w:left="' . $left . '"' : '') . ($right !== 0 ? ' w:right="' . $right . '"' : '');
+
+        return $out === '' ? '' : '<w:ind' . $out . '/>';
+    }
+
+    private function styleSize(string $style): string
+    {
+        $size = Styles::units('size', $this->styles[$style]['size']);
+
+        return '<w:sz w:val="' . $size . '"/><w:szCs w:val="' . $size . '"/>';
+    }
+
+    /** The size of a list or a quote, which is the document's until it has one of its own. */
+    private function ownSize(string $style): string
+    {
+        $says = $this->template?->hasStyles()
+            ? isset($this->given[$style]['size'])
+            : Styles::units('size', $this->styles[$style]['size']) !== $this->defaultHalfPoints;
+
+        return $says ? $this->styleSize($style) : '';
+    }
+
+    /**
+     * What `styles` ask of a paragraph set in a style the TEMPLATE defines. The
+     * template's definition is copied as it is, so the paragraph says it itself.
+     *
+     * @return array<string, int|float>
+     */
+    private function overTemplate(string $style): array
+    {
+        $asked = $this->given[$style] ?? [];
+
+        return $asked !== [] && $this->template?->hasStyles() && ($style === 'paragraph' || $this->template->defines(self::STYLE_IDS[$style])) ? $asked : [];
+    }
+
+    /**
+     * A block or list item with {@see overTemplate()} under what it says itself,
+     * and its runs with the size.
+     *
+     * @param  array<string, mixed>  $block
+     * @return array<string, mixed>
+     */
+    private function styledOver(array $block, string $style): array
+    {
+        $asked = $this->overTemplate($style);
+        $size = $asked['size'] ?? null;
+        unset($asked['size']);
+        if ($style === 'list') {
+            unset($asked['indentLeft']); // the numbering part's, which is never the template's
+            if (($asked['spaceBefore'] ?? 0) == 0 && ($asked['spaceAfter'] ?? 0) == 0) {
+                unset($asked['spaceBefore'], $asked['spaceAfter']); // items that touch, as they do unasked
+            }
+        }
+        $code = $this->overTemplate('inlineCode')['size'] ?? null;
+        foreach ($asked as $property => $value) {
+            $block[$property] ??= $value;
+        }
+        if (($size !== null || $code !== null) && is_array($block['runs'] ?? null)) {
+            $fill = static function (array $run) use ($size, $code): array {
+                $own = !empty($run['code']) ? $code : $size;
+
+                return $own === null || isset($run['size']) ? $run : ['size' => $own] + $run;
+            };
+            foreach ($block['runs'] as $i => $run) {
+                if (!is_array($run)) {
+                    continue;
+                }
+                $block['runs'][$i] = $fill($run);
+                if (is_array($run['revision']['format']['from'] ?? null)) {
+                    $block['runs'][$i]['revision']['format']['from'] = $fill($run['revision']['format']['from']);
+                }
+            }
+        }
+
+        return $block;
+    }
+
+    /** @param  array<string, mixed>  $doc */
+    private function useStyles(array $doc): void
+    {
+        $this->styles = Styles::effective($doc);
+        $this->given = Styles::given($doc);
+        $this->defaultHalfPoints = self::halfPoints($doc['defaultSize'] ?? null) ?? Styles::units('size', Styles::DEFAULT_SIZE);
     }
 
     /**
@@ -3100,46 +3252,69 @@ final class DocxWriter
      */
     private function styleDefinitions(array $doc = []): array
     {
-        $headingSizes = [1 => 36, 2 => 32, 3 => 28, 4 => 26, 5 => 24, 6 => 22];
-
         $styles = [];
 
-        $styles['Normal'] = '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>';
+        // The paragraph's own spacing where it is not the document default's.
+        $body = '';
+        foreach (['spaceBefore' => 'before', 'spaceAfter' => 'after', 'lineHeight' => 'line'] as $property => $attribute) {
+            $units = Styles::units($property, $this->styles['paragraph'][$property]);
+            if ($units !== Styles::units($property, Styles::DEFAULTS['paragraph'][$property])) {
+                $body .= ' w:' . $attribute . '="' . $units . '"' . ($attribute === 'line' ? ' w:lineRule="auto"' : '');
+            }
+        }
+        $styles['Normal'] = '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>'
+            . ($body === '' ? '' : '<w:pPr><w:spacing' . $body . '/></w:pPr>') . '</w:style>';
 
         $styles['Title'] = '<w:style w:type="paragraph" w:styleId="Title">'
             . '<w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>'
-            . '<w:pPr><w:spacing w:after="240"/></w:pPr>'
-            . '<w:rPr><w:b/><w:sz w:val="56"/><w:szCs w:val="56"/></w:rPr>'
+            . '<w:pPr>' . $this->styleSpacing('title', ['spaceAfter']) . '</w:pPr>'
+            . '<w:rPr><w:b/>' . $this->styleSize('title') . '</w:rPr>'
             . '</w:style>';
 
-        foreach ($headingSizes as $level => $sz) {
+        for ($level = 1; $level <= 6; $level++) {
             $styles['Heading' . $level] = '<w:style w:type="paragraph" w:styleId="Heading' . $level . '">'
                 . '<w:name w:val="heading ' . $level . '"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>'
-                . '<w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="' . ($level - 1) . '"/></w:pPr>'
-                . '<w:rPr><w:b/><w:sz w:val="' . $sz . '"/><w:szCs w:val="' . $sz . '"/></w:rPr>'
+                . '<w:pPr><w:keepNext/>' . $this->styleSpacing('heading' . $level, ['spaceBefore', 'spaceAfter']) . '<w:outlineLvl w:val="' . ($level - 1) . '"/></w:pPr>'
+                . '<w:rPr><w:b/>' . $this->styleSize('heading' . $level) . '</w:rPr>'
                 . '</w:style>';
         }
 
         $styles['Quote'] = '<w:style w:type="paragraph" w:styleId="Quote">'
             . '<w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>'
-            . '<w:pPr><w:ind w:left="720"/></w:pPr>'
-            . '<w:rPr><w:i/><w:color w:val="595959"/></w:rPr>'
+            . '<w:pPr>' . $this->styleSpacing('quote') . $this->styleIndent('quote', true) . '</w:pPr>'
+            . '<w:rPr><w:i/><w:color w:val="595959"/>' . $this->ownSize('quote') . '</w:rPr>'
             . '</w:style>';
+
+        // Every line of a block is a paragraph, so space either side of the block is
+        // what contextual spacing leaves of it.
+        $apart = $this->styles['codeBlock']['spaceBefore'] > 0 || $this->styles['codeBlock']['spaceAfter'] > 0;
 
         $styles['CodeBlock'] = '<w:style w:type="paragraph" w:styleId="CodeBlock">'
             . '<w:name w:val="Code Block"/><w:basedOn w:val="Normal"/><w:qFormat/>'
-            . '<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/></w:pPr>'
-            . '<w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr>'
+            . '<w:pPr>' . $this->styleSpacing('codeBlock', ['spaceAfter', 'lineHeight']) . '<w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/>'
+            . $this->styleIndent('codeBlock', false) . ($apart ? '<w:contextualSpacing/>' : '') . '</w:pPr>'
+            . '<w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/>' . $this->styleSize('codeBlock') . '</w:rPr>'
             . '</w:style>';
+
+        // Items touch until they are given a space of their own.
+        $touch = $this->styles['list']['spaceBefore'] == 0 && $this->styles['list']['spaceAfter'] == 0;
+        $list = $this->styleSpacing('list');
+        if ($touch) {
+            $line = Styles::units('lineHeight', $this->styles['list']['lineHeight']);
+            $says = $this->template?->hasStyles() ? isset($this->given['list']['lineHeight']) : $line !== Styles::units('lineHeight', $this->styles['paragraph']['lineHeight']);
+            $list = ($says ? '<w:spacing w:line="' . $line . '" w:lineRule="auto"/>' : '') . '<w:contextualSpacing/>';
+        }
+        $size = $this->ownSize('list');
 
         $styles['ListParagraph'] = '<w:style w:type="paragraph" w:styleId="ListParagraph">'
             . '<w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:qFormat/>'
-            . '<w:pPr><w:contextualSpacing/></w:pPr>'
+            . ($list === '' ? '' : '<w:pPr>' . $list . '</w:pPr>')
+            . ($size === '' ? '' : '<w:rPr>' . $size . '</w:rPr>')
             . '</w:style>';
 
         $styles['InlineCode'] = '<w:style w:type="character" w:styleId="InlineCode">'
             . '<w:name w:val="Inline Code"/><w:qFormat/>'
-            . '<w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/><w:sz w:val="20"/><w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/></w:rPr>'
+            . '<w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/><w:sz w:val="' . Styles::units('size', $this->styles['inlineCode']['size']) . '"/><w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/></w:rPr>'
             . '</w:style>';
 
         $styles['Hyperlink'] = '<w:style w:type="character" w:styleId="Hyperlink">'
@@ -3147,14 +3322,14 @@ final class DocxWriter
             . '<w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr>'
             . '</w:style>';
 
-        // Only with a footnote, so every other document's styles stay byte-identical.
+        // Only with a footnote (or a size or space of its own), so every other document's styles stay byte-identical.
         // Word's own names ("footnote text", "footnote reference"): a template
         // that defines them keeps its own, as for every other style.
-        if ($this->footnotes !== []) {
+        if ($this->footnotes !== [] || isset($this->given['footnote'])) {
             $styles['FootnoteText'] = '<w:style w:type="paragraph" w:styleId="FootnoteText">'
                 . '<w:name w:val="footnote text"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/>'
-                . '<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>'
-                . '<w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr>'
+                . '<w:pPr>' . $this->styleSpacing('footnote', ['spaceAfter', 'lineHeight']) . '</w:pPr>'
+                . '<w:rPr>' . $this->styleSize('footnote') . '</w:rPr>'
                 . '</w:style>';
             $styles['FootnoteReference'] = '<w:style w:type="character" w:styleId="FootnoteReference">'
                 . '<w:name w:val="footnote reference"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/>'
@@ -3180,19 +3355,22 @@ final class DocxWriter
 
     private function buildNumbering(): string
     {
+        // `styles.list.indentLeft` is the first level's; Word goes no further than 22 inches.
+        $step = Styles::units('indentLeft', $this->styles['list']['indentLeft']);
+        $hanging = min(self::LIST_HANGING, $step);
         $xml = Xml::declaration();
         $xml .= '<w:numbering xmlns:w="' . self::NS_W . '">';
 
         // Abstract 0: bullets, 6 indent levels.
         $xml .= '<w:abstractNum w:abstractNumId="0">';
         for ($lvl = 0; $lvl < 6; $lvl++) {
-            $indent = 720 * ($lvl + 1);
+            $indent = min(self::MAX_INDENT, $step * ($lvl + 1));
             $xml .= '<w:lvl w:ilvl="' . $lvl . '">'
                 . '<w:start w:val="1"/>'
                 . '<w:numFmt w:val="bullet"/>'
                 . '<w:lvlText w:val="&#8226;"/>'
                 . '<w:lvlJc w:val="left"/>'
-                . '<w:pPr><w:ind w:left="' . $indent . '" w:hanging="360"/></w:pPr>'
+                . '<w:pPr><w:ind w:left="' . $indent . '" w:hanging="' . $hanging . '"/></w:pPr>'
                 . '</w:lvl>';
         }
         $xml .= '</w:abstractNum>';
@@ -3200,13 +3378,13 @@ final class DocxWriter
         // Abstract 1: decimal, 6 indent levels.
         $xml .= '<w:abstractNum w:abstractNumId="1">';
         for ($lvl = 0; $lvl < 6; $lvl++) {
-            $indent = 720 * ($lvl + 1);
+            $indent = min(self::MAX_INDENT, $step * ($lvl + 1));
             $xml .= '<w:lvl w:ilvl="' . $lvl . '">'
                 . '<w:start w:val="1"/>'
                 . '<w:numFmt w:val="decimal"/>'
                 . '<w:lvlText w:val="%' . ($lvl + 1) . '."/>'
                 . '<w:lvlJc w:val="left"/>'
-                . '<w:pPr><w:ind w:left="' . $indent . '" w:hanging="360"/></w:pPr>'
+                . '<w:pPr><w:ind w:left="' . $indent . '" w:hanging="' . $hanging . '"/></w:pPr>'
                 . '</w:lvl>';
         }
         $xml .= '</w:abstractNum>';

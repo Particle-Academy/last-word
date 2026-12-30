@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LastWord\Layout;
 
 use LastWord\Schema\Schema;
+use LastWord\Schema\Styles;
 
 /**
  * The page layout last-word-ui draws for a Doc, computed without a browser.
@@ -95,6 +96,7 @@ final class PageLayout
     {
         $m = Metrics::load();
         $defaultSize = (is_int($doc['defaultSize'] ?? null) || is_float($doc['defaultSize'] ?? null)) ? (float) $doc['defaultSize'] : 11.0;
+        $styles = Styles::given($doc);
         $base = [];
         $starts = [];
         $stretches = Schema::stretches($doc);
@@ -109,7 +111,9 @@ final class PageLayout
             $contentPt = max(1.0, $w - $margins['left'] - $margins['right']);
             $base[$k] = [
                 'size' => $defaultSize,
-                'spaceAfter' => 8.0,
+                'spaceBefore' => (float) ($styles['paragraph']['spaceBefore'] ?? 0),
+                'spaceAfter' => (float) ($styles['paragraph']['spaceAfter'] ?? 8),
+                'lineHeight' => (float) ($styles['paragraph']['lineHeight'] ?? Metrics::DEFAULT_LINE_MULTIPLE),
                 'width' => Metrics::lu($contentPt),
                 'contentPt' => $contentPt,
                 'bold' => false,
@@ -125,7 +129,7 @@ final class PageLayout
 
         // The body, in document order: the measurer numbers footnote marks as
         // it meets them, which is the viewer's numbering order too.
-        $body = new BlockMeasurer($m);
+        $body = new BlockMeasurer($m, styles: $styles);
         $blocks = is_array($doc['blocks'] ?? null) ? array_values($doc['blocks']) : [];
         $measured = [];
         $k = 0;
@@ -136,7 +140,7 @@ final class PageLayout
 
         // A note measures at the text width of the page holding its mark.
         $noteHeights = [];
-        $noteMeasurer = new BlockMeasurer($m, false);
+        $noteMeasurer = new BlockMeasurer($m, false, styles: $styles);
         foreach ($stretches as $k => $stretch) {
             $offset = count($noteHeights);
             foreach (self::footnotes(array_values($stretch['blocks'])) as $id => $fn) {
@@ -156,7 +160,7 @@ final class PageLayout
                     $n = $slot === 'even' ? '2' : '1';
                     $fields = ['page' => $n, 'pages' => $n, 'section' => (string) ($k + 1), 'sectionpages' => $n, 'author' => $author, 'title' => $title, 'filename' => ''];
                     $heights[$kind][$slot] = $band !== null && self::hasBand($band)
-                        ? (new BlockMeasurer($m, false, $fields))->band($band, $base[$k]) / 64
+                        ? (new BlockMeasurer($m, false, $fields, $styles))->band($band, $base[$k]) / 64
                         : 0.0;
                 }
             }

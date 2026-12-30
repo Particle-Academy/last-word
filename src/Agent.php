@@ -33,6 +33,7 @@ use LastWord\Schema\Repairer;
 use LastWord\Schema\Nesting;
 use LastWord\Schema\RunWalk;
 use LastWord\Schema\Schema;
+use LastWord\Schema\Styles;
 use LastWord\Schema\Validator;
 use LastWord\Writer\DocxTemplate;
 use LastWord\Writer\DocxWriter;
@@ -542,6 +543,21 @@ final class Agent
     }
 
     /**
+     * Every size and space a document is written with, by kind of text: its own
+     * `styles` over the defaults, and without a document the defaults. In points;
+     * `lineHeight` is a multiple. The answer has the shape of `styles`, so an app
+     * can show it, change a value and set it on the document; set unchanged, it
+     * changes nothing. The size of body text is the document's `defaultSize`.
+     *
+     * @param  array<string, mixed>  $doc
+     * @return array<string, array<string, int|float>>
+     */
+    public static function styles(array $doc = []): array
+    {
+        return Styles::effective($doc);
+    }
+
+    /**
      * Plain-text summary of a document — title, block counts by type, word
      * count. Useful as an agent tool that "describes" a document without
      * dumping the full JSON back to the model.
@@ -579,6 +595,10 @@ final class Agent
         $continuous = count(array_filter($blocks, static fn (mixed $b): bool => is_array($b) && ($b['type'] ?? null) === 'pageBreak' && is_array($b['page'] ?? null) && ($b['page']['start'] ?? null) === 'continuous'));
         if (max($columnCounts) > 1 || isset($counts['columnBreak']) || $continuous > 0) {
             $lines[] = 'Columns: ' . implode(', ', $columnCounts) . ' (by stretch); column breaks: ' . ($counts['columnBreak'] ?? 0) . '; continuous breaks: ' . $continuous;
+        }
+        $styles = Styles::describe($doc);
+        if ($styles !== null) {
+            $lines[] = $styles;
         }
         $lines[] = 'Blocks: ' . count($shown);
         if (!empty($counts)) {

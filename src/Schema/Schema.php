@@ -818,6 +818,7 @@ final class Schema
                 ],
                 'defaultFont' => ['type' => 'string', 'description' => 'Font every run inherits unless it names its own.'],
                 'defaultSize' => ['type' => 'number', 'exclusiveMinimum' => 0, 'description' => 'Size in points every run inherits unless it names its own.'],
+                'styles' => Styles::jsonSchema(),
                 'comments' => ['type' => 'array', 'maxItems' => Comments::MAX_COMMENTS, 'items' => ['$ref' => '#/$defs/comment'], 'description' => 'Word review comments. Each is anchored by the body runs that name its id in their "comments".'],
             ],
             '$defs' => [
