@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace LastWord\Markdown;
 
+use LastWord\Schema\Nesting;
+
 /**
  * GFM markdown → Doc model. The Editor bridge's inbound half — a
  * hand-rolled parser (no external markdown dependency) covering the subset
@@ -20,6 +22,11 @@ namespace LastWord\Markdown;
  */
 final class FromMarkdown
 {
+    /** Quotes in quotes a document may hold: what is deeper is read as text of the last one. */
+    private const MAX_QUOTES = Nesting::MAX / 2;
+
+    private const SPACE = " \t\n\v\f\r";
+
     /**
      * @return array<string, mixed> Doc
      */
@@ -35,7 +42,7 @@ final class FromMarkdown
      * @param  list<string>  $lines
      * @return list<array<string, mixed>>
      */
-    private function parseBlocks(array $lines): array
+    private function parseBlocks(array $lines, int $quotes = 0): array
     {
         $blocks = [];
         $i = 0;
@@ -102,11 +109,12 @@ final class FromMarkdown
             // Blockquote
             if (preg_match('/^ {0,3}>/', $line) === 1) {
                 $quoteLines = [];
+                $marks = $quotes + 1 < self::MAX_QUOTES ? '/^ {0,3}> ?/' : '/^[> ]+/';
                 while ($i < $count && preg_match('/^ {0,3}>/', $lines[$i]) === 1) {
-                    $quoteLines[] = preg_replace('/^ {0,3}> ?/', '', $lines[$i], 1);
+                    $quoteLines[] = preg_replace($marks, '', $lines[$i], 1);
                     $i++;
                 }
-                $blocks[] = ['type' => 'quote', 'blocks' => $this->parseBlocks($quoteLines)];
+                $blocks[] = ['type' => 'quote', 'blocks' => $this->parseBlocks($quoteLines, $quotes + 1)];
 
                 continue;
             }
@@ -293,6 +301,7 @@ final class FromMarkdown
         $plain = '';
         $i = 0;
         $len = strlen($text);
+        $seen = [];
 
         $flush = function () use (&$runs, &$plain, $flags): void {
             if ($plain !== '') {
@@ -380,18 +389,18 @@ final class FromMarkdown
             }
 
             // Link
-            if ($ch === '[' && preg_match('/\[((?:\\\\.|[^\]\\\\])*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/A', $text, $m, 0, $i) === 1) {
+            if ($ch === '[' && ($link = self::linkAt($text, $i, $seen)) !== null) {
                 $flush();
-                array_push($runs, ...$this->inline($m[1], array_merge($flags, ['link' => $m[2]])));
-                $i += strlen($m[0]);
+                array_push($runs, ...$this->inline($link['label'], array_merge($flags, ['link' => $link['url']])));
+                $i = $link['end'];
 
                 continue;
             }
 
             // Inline image — the model has no inline-image run; degrade to alt text
-            if ($ch === '!' && preg_match('/!\[((?:\\\\.|[^\]\\\\])*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/A', $text, $m, 0, $i) === 1) {
-                $plain .= str_replace(['\\[', '\\]'], ['[', ']'], $m[1]);
-                $i += strlen($m[0]);
+            if ($ch === '!' && ($text[$i + 1] ?? '') === '[' && ($link = self::linkAt($text, $i + 1, $seen)) !== null) {
+                $plain .= str_replace(['\\[', '\\]'], ['[', ']'], $link['label']);
+                $i = $link['end'];
 
                 continue;
             }
@@ -403,6 +412,67 @@ final class FromMarkdown
         $flush();
 
         return $this->mergeRuns($runs);
+    }
+
+    /**
+     * The `[label](url)` or `[label](url "title")` at `$at`, or null. What was found is kept in
+     * `$seen` for the next bracket of the same text: a long run of brackets shares one end, and
+     * looking for it from each of them reads the rest of the text every time.
+     *
+     * @param  array<string, int|array{int, ?int}>  $seen
+     * @return array{label: string, url: string, end: int}|null
+     */
+    private static function linkAt(string $text, int $at, array &$seen): ?array
+    {
+        $len = strlen($text);
+
+        $close = $seen['close'] ?? -1;
+        if ($close <= $at) {
+            $close = $at + 1;
+            while (($close += strcspn($text, '\\]', $close)) < $len && $text[$close] === '\\') {
+                $close = min($len, $close + 2);
+            }
+            $seen['close'] = $close;
+        }
+        $from = $close + 2;
+        if ($from >= $len || $text[$close + 1] !== '(') {
+            return null;
+        }
+
+        $stop = $seen['stop'] ?? -1;
+        if ($stop < $from) {
+            $stop = $seen['stop'] = $from + strcspn($text, ')' . self::SPACE, $from);
+        }
+        if ($stop === $from) {
+            return null;
+        }
+
+        if (($seen['end'][0] ?? null) !== $stop) {
+            $seen['end'] = [$stop, self::linkEnd($text, $stop)];
+        }
+        $end = $seen['end'][1];
+
+        return $end === null ? null : [
+            'label' => substr($text, $at + 1, $close - $at - 1),
+            'url' => substr($text, $from, $stop - $from),
+            'end' => $end,
+        ];
+    }
+
+    /** The position after `)`, or after ` "title")`, at the end of a link's address. */
+    private static function linkEnd(string $text, int $at): ?int
+    {
+        $space = strspn($text, self::SPACE, $at);
+        if ($space > 0) {
+            $at += $space;
+            $at = ($text[$at] ?? '') === '"' ? strpos($text, '"', $at + 1) : false;
+            if ($at === false) {
+                return null;
+            }
+            $at++;
+        }
+
+        return ($text[$at] ?? '') === ')' ? $at + 1 : null;
     }
 
     /**

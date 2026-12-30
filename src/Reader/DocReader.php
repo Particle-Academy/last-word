@@ -96,14 +96,16 @@ final class DocReader
     {
         switch ($char) {
             case "\x13": // field begin
-                $this->fields[] = ['instruction' => '', 'inResult' => false, 'link' => null];
+                // A field without a target of its own shows the one of the field around it.
+                $around = $this->fields === [] ? null : $this->fields[count($this->fields) - 1]['link'];
+                $this->fields[] = ['instruction' => '', 'inResult' => false, 'link' => $around];
 
                 return;
             case "\x14": // field separator: instruction done, result follows
-                if ($this->fields !== []) {
-                    $top = count($this->fields) - 1;
+                $top = count($this->fields) - 1;
+                if ($top >= 0 && ! $this->fields[$top]['inResult']) {
                     $this->fields[$top]['inResult'] = true;
-                    $this->fields[$top]['link'] = self::hyperlink($this->fields[$top]['instruction']);
+                    $this->fields[$top]['link'] = self::hyperlink($this->fields[$top]['instruction']) ?? $this->fields[$top]['link'];
                 }
 
                 return;
@@ -161,10 +163,7 @@ final class DocReader
 
     private function append(string $text, WordBinary $word, int $fc): void
     {
-        $link = null;
-        for ($i = count($this->fields) - 1; $i >= 0 && $link === null; $i--) {
-            $link = $this->fields[$i]['link'];
-        }
+        $link = $this->fields === [] ? null : $this->fields[count($this->fields) - 1]['link'];
         $flags = $word->charactersAt($fc);
 
         // One entry per formatting change, not per character: a long paragraph

@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Security
+
+- **A small hostile file or text can no longer keep a reader busy.** Time once grew with the
+  square of the length for a .doc with thousands of fields in each other (30 s for 60 KB) and
+  for `fromMarkdown()` on a long run of `[` or `![` (6 s for 400 KB). Both now take the time
+  their length takes, and read the same. An RTF field reads its instruction once, however many
+  results it has. **Consumer action:** none; update if you read files or markdown from others.
+- **Quotes in quotes in markdown end at 120 deep.** What is quoted deeper is read as text of
+  the 120th quote. A line of 20,000 `>` used to end in a fatal memory error.
+  **Consumer action:** none.
+
 ### Changed
 
 - Tests: the fancy-conformance pin moved from 0.71.0 to 0.72.0 (dev-only). No runtime change; nothing to do.

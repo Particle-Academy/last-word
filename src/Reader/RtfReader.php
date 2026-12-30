@@ -371,7 +371,10 @@ final class RtfReader
             if ($destination !== null) {
                 $state['dest'] = $destination;
                 if ($word === 'fldrslt' && $this->fields !== []) {
-                    $state['link'] = self::hyperlink($this->fields[count($this->fields) - 1]['instruction']) ?? $state['link'];
+                    $field = &$this->fields[count($this->fields) - 1];
+                    $field['link'] ??= self::hyperlink($field['instruction']) ?? ''; // read once, however many results it has
+                    $state['link'] = $field['link'] === '' ? $state['link'] : $field['link'];
+                    unset($field);
                 }
 
                 return;
