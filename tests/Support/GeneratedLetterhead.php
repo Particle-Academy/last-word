@@ -70,6 +70,7 @@ final class GeneratedLetterhead
      *     includePicture?: bool, oleObject?: bool, vmlSrc?: bool, undeclaredRel?: bool,
      *     template?: bool, oversizedHeader?: bool,
      *     addressBlock?: bool, pageFooter?: bool, oversizedLogo?: bool,
+     *     writerLook?: bool,
      * }  $o
      *
      * `addressBlock` (last-word#6) gives the header the shape a real letterhead
@@ -77,6 +78,8 @@ final class GeneratedLetterhead
      * paragraph each. `pageFooter` makes the footer Word's own "Page X of Y"
      * gallery footer: a `w:sdt` around one paragraph of complex PAGE / NUMPAGES
      * fields. `oversizedLogo` makes the logo a PNG one byte over the media cap.
+     * `writerLook` gives it the styles this package writes, and the footer the
+     * size and colour of a band.
      */
     public static function bytes(array $o = []): string
     {
@@ -231,6 +234,10 @@ final class GeneratedLetterhead
         }
 
         $parts['word/styles.xml'] = GeneratedTemplate::styles();
+        if ($o['writerLook'] ?? false) {
+            $parts['word/styles.xml'] = \LastWord\Writer\DocxWriter::ownStyles(['defaultFont' => GeneratedTemplate::FONT, 'defaultSize' => 12]);
+            $parts['word/footer1.xml'] = str_replace('<w:r><w:t>' . self::FOOTER_TEXT, '<w:r><w:rPr><w:color w:val="6B7280"/><w:sz w:val="18"/></w:rPr><w:t>' . self::FOOTER_TEXT, $parts['word/footer1.xml']);
+        }
         if ($o['doctypeStyles'] ?? false) {
             $parts['word/styles.xml'] = str_replace('?>', '?><!DOCTYPE w:styles [<!ENTITY e SYSTEM "file:///etc/passwd">]>', $parts['word/styles.xml']);
         }

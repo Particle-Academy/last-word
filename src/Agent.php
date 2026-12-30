@@ -453,6 +453,13 @@ final class Agent
                     $run['link'] = '#' . $name;
                 } else {
                     unset($run['link']);
+                    // Said only against the style a link is written in.
+                    if (($run['underline'] ?? null) === false) {
+                        unset($run['underline']);
+                    }
+                    if (($run['color'] ?? null) === '#000000') {
+                        unset($run['color']);
+                    }
                     $at = $where === 'band' ? '/page' : '/blocks';
                     $dropped[$at] = ($dropped[$at] ?? 0) + 1;
                 }

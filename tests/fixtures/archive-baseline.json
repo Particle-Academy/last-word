@@ -3,7 +3,7 @@
         "sourceSha256": "270e00e6e5183e7f5b9989e6c75600dd3ebaa81e54998b8144522ce6d8c09759",
         "entries": 8,
         "payloadsSha256": "46f02244687b265c10c72a43117cd038efba800347a7832777a174fdb4c57557",
-        "projectionSha256": "f671db07f7e6eacea290083073bdab5011196d04197d1f507c714c67adc0647d"
+        "projectionSha256": "7581ce75cb7a6546f559784637c1c4280713aa7bd35106dc7c1ab2bc39872cf9"
     },
     "tests/fixtures/formats/report.docx": {
         "sourceSha256": "282f957b7473ba461201cc5bf10f3da9423767ed692091f7b5c1d13b90b301b6",

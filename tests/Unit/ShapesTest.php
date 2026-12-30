@@ -924,11 +924,11 @@ describe('reading', function () {
     })->with([
         'a one-line header, choice and fallback' => [
             '<w:p><mc:AlternateContent><mc:Choice Requires="wps"><w:r><w:t>Acme</w:t></w:r></mc:Choice><mc:Fallback><w:r><w:t>Acme</w:t></w:r></mc:Fallback></mc:AlternateContent></w:p>',
-            ['left' => 'Acme'], [],
+            ['left' => 'Acme', 'size' => 11, 'color' => '#000000'], [],
         ],
         'a one-line header, a choice it does not understand and no fallback' => [
             '<w:p><mc:AlternateContent><mc:Choice Requires="zz"><w:r><w:t>Acme</w:t></w:r></mc:Choice></mc:AlternateContent></w:p>',
-            ['left' => 'Acme'], ['shape' => 1],
+            ['left' => 'Acme', 'size' => 11, 'color' => '#000000'], ['shape' => 1],
         ],
         'a header of blocks, choice and fallback' => [
             '<w:p><mc:AlternateContent><mc:Choice Requires="wps"><w:r><w:t>Acme</w:t></w:r></mc:Choice><mc:Fallback><w:r><w:t>Acme</w:t></w:r></mc:Fallback></mc:AlternateContent></w:p><w:p><w:r><w:t>Street</w:t></w:r></w:p>',
@@ -948,7 +948,7 @@ describe('reading', function () {
         ],
         'a one-line header, in a run, a choice it does not understand and no fallback' => [
             '<w:p><w:r><mc:AlternateContent><mc:Choice Requires="zz"><w:t>Acme</w:t></mc:Choice></mc:AlternateContent></w:r></w:p>',
-            ['left' => 'Acme'], ['shape' => 1],
+            ['left' => 'Acme', 'size' => 11, 'color' => '#000000'], ['shape' => 1],
         ],
         'a header of blocks, a Word text box in a run: a picture the header cannot hold, as before' => [
             '<w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice><mc:Fallback><w:pict><v:rect><v:textbox><w:txbxContent><w:p><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p><w:p><w:r><w:t>Street</w:t></w:r></w:p>',

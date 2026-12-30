@@ -1628,8 +1628,8 @@ final class DocxWriter
             if (!is_array($item)) {
                 continue;
             }
-            $xml .= '<w:p><w:pPr><w:pStyle w:val="ListParagraph"/>'
-                . '<w:numPr><w:ilvl w:val="' . $lvl . '"/><w:numId w:val="' . $numId . '"/></w:numPr>'
+            $xml .= '<w:p><w:pPr>'
+                . self::pPrInner($item, 'ListParagraph', '<w:numPr><w:ilvl w:val="' . $lvl . '"/><w:numId w:val="' . $numId . '"/></w:numPr>')
                 . $this->markRevisionXml($item)
                 . '</w:pPr>'
                 . $this->renderRuns($item['runs'] ?? [])
@@ -1852,7 +1852,7 @@ final class DocxWriter
 
     /**
      * Render cell content; every cell must end with a w:p per OOXML.
-     * Header cells force bold on their runs.
+     * Header cells force bold on their runs, except one that says `bold: false`.
      *
      * @param  list<array<string, mixed>>  $blocks
      */
@@ -1862,7 +1862,7 @@ final class DocxWriter
             $blocks = array_map(function ($block) {
                 if (is_array($block) && in_array($block['type'] ?? null, ['paragraph', 'heading'], true)) {
                     $block['runs'] = array_map(
-                        fn ($run) => is_array($run) ? array_merge($run, ['bold' => true]) : $run,
+                        fn ($run) => is_array($run) && ($run['bold'] ?? null) !== false ? array_merge($run, ['bold' => true]) : $run,
                         $block['runs'] ?? [],
                     );
                 }
@@ -2263,11 +2263,17 @@ final class DocxWriter
             $f = Xml::attr($font);
             $rPr .= '<w:rFonts w:ascii="' . $f . '" w:hAnsi="' . $f . '" w:cs="' . $f . '"/>';
         }
+        // `false` is written out: the style of the paragraph or the run may turn it
+        // on (a heading's bold, a quote's italic, a link's underline).
         if (!empty($run['bold'])) {
             $rPr .= '<w:b/>';
+        } elseif (($run['bold'] ?? null) === false) {
+            $rPr .= '<w:b w:val="0"/>';
         }
         if (!empty($run['italic'])) {
             $rPr .= '<w:i/>';
+        } elseif (($run['italic'] ?? null) === false) {
+            $rPr .= '<w:i w:val="0"/>';
         }
         if (!empty($run['smallCaps'])) {
             $rPr .= '<w:smallCaps/>';
@@ -2294,6 +2300,8 @@ final class DocxWriter
         }
         if (!empty($run['underline'])) {
             $rPr .= '<w:u w:val="single"/>';
+        } elseif (($run['underline'] ?? null) === false) {
+            $rPr .= '<w:u w:val="none"/>';
         }
         // Exact-hex highlight via run shading — w:highlight only takes named
         // colors; the reader maps both back to `highlight`.
@@ -2589,7 +2597,7 @@ final class DocxWriter
 
     /**
      * Paragraph properties, in CT_PPr order:
-     * pStyle, keepNext, numPr, pBdr, shd, spacing, ind, jc, outlineLvl.
+     * pStyle, keepNext, numPr, pBdr, shd, spacing, ind, contextualSpacing, jc, outlineLvl.
      *
      * @param  array<string, mixed>  $block
      */
@@ -2613,6 +2621,8 @@ final class DocxWriter
         }
         if (!empty($block['keepNext'])) {
             $inner .= '<w:keepNext/>';
+        } elseif (($block['keepNext'] ?? null) === false && str_starts_with((string) $style, 'Heading')) {
+            $inner .= '<w:keepNext w:val="0"/>';
         }
         $inner .= $numPr;
 
@@ -2650,6 +2660,11 @@ final class DocxWriter
         }
         if ($ind !== '') {
             $inner .= '<w:ind' . $ind . '/>';
+        }
+        // A list item sits against the next one (its style's contextual spacing)
+        // until it says how far apart they are.
+        if ($numPr !== '' && ($before !== null || $after !== null)) {
+            $inner .= '<w:contextualSpacing w:val="0"/>';
         }
 
         $align = $block['align'] ?? null;
@@ -3002,8 +3017,20 @@ final class DocxWriter
     // ─── Static parts ────────────────────────────────────────────────────
 
     /**
+     * The styles part this writer gives a document of these defaults, without a
+     * template: what a reader compares a file's own styles with, so that what is
+     * written unasked is never surfaced. Holds the footnote style too.
+     *
      * @param  array<string, mixed>  $doc
      */
+    public static function ownStyles(array $doc): string
+    {
+        $writer = new self();
+        $writer->footnotes = [[]];
+
+        return $writer->buildStyles($doc);
+    }
+
     /**
      * `word/styles.xml`.
      *

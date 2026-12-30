@@ -36,7 +36,28 @@ function lw_options(array $case): array
         return [];
     }
 
-    return ['template' => GeneratedLetterhead::bytes(['addressBlock' => true])] + array_diff_key($case['options'], ['template' => true]);
+    // The viewer drew the letterhead before its styles were read, so in the
+    // writer's own spacing and size: `writerLook` says the same in the file.
+    return ['template' => GeneratedLetterhead::bytes(['addressBlock' => true, 'writerLook' => true])] + array_diff_key($case['options'], ['template' => true]);
+}
+
+/**
+ * The document of a case. One laid out through a template is written and read
+ * back first, and when the viewer drew it the writer still left out what a list
+ * item says of its spacing: so do these.
+ *
+ * @return array<string, mixed>
+ */
+function lw_document(array $case): array
+{
+    $doc = $case['doc'];
+    foreach (isset($case['options']) ? $doc['blocks'] : [] as $i => $block) {
+        foreach ($block['type'] === 'list' ? $block['items'] : [] as $j => $item) {
+            unset($doc['blocks'][$i]['items'][$j]['spaceAfter']);
+        }
+    }
+
+    return $doc;
 }
 
 /**
@@ -80,7 +101,7 @@ it('reads the shared fixture, the same bytes last-word-ui pins', function () {
 
 it('gives the page count and page starts the viewer drew', function (string $id) {
     $case = array_values(array_filter(lw_agreement()['cases'], fn ($c) => $c['id'] === $id))[0];
-    $r = Agent::layout($case['doc'], lw_options($case));
+    $r = Agent::layout(lw_document($case), lw_options($case));
 
     expect(['pages' => $r['pages'], 'pageStarts' => $r['pageStarts']])
         ->toBe(['pages' => $case['viewer']['pages'], 'pageStarts' => $case['viewer']['pageStarts']])

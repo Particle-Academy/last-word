@@ -25,6 +25,34 @@
 
 ### Changed
 
+- **BREAKING: `read()` returns the formatting a .docx takes from its styles.** It used to read only what a
+  paragraph or run states itself, so a document set by its styles came back in this package's own look,
+  with nothing in `unrepresented`. Now the document defaults, the theme's fonts, paragraph, character and
+  table styles, everything they are based on and the levels of a list are resolved, and a value is
+  returned where it differs from what the writer uses unasked. A document this package wrote reads as before.
+  What you may see that you did not:
+  - runs, paragraphs, headings, tables and cells with more of the keys they already had (`size`, `font`,
+    `color`, `spaceAfter`, `borders`, `cellPadding`, `shading` and so on), and `defaultFont` and
+    `defaultSize` from the default paragraph style. A file that names no font or size at all is in Times
+    New Roman 10, as Word shows it.
+  - `bold`, `italic`, `underline` or `keepNext` as `false`, where the style this package writes would turn it on.
+    **Consumer action:** test these for being true, not for being there.
+  - a list where a style numbers its paragraphs, a heading where a style is one by name (`heading 1`) or by
+    outline level, a paragraph where the outline level is 9 (body text; it was a heading 6), and a
+    `pageBreak` before a paragraph whose style starts a page.
+  - a header or footer line with the `size` and `color` its style gives it.
+  - more entries in `unrepresented`: `run-style-dropped`, `layout-not-preserved` and `format-approximated`
+    for what the model cannot hold. The README lists it.
+
+  **Consumer action:** none to write a document back; it now looks like the file. If you want your own look
+  on a document you read, drop the formatting keys, `defaultFont` and `defaultSize` before you write it.
+- **BREAKING: a list item's paragraph properties are written.** `align`, `spaceBefore`, `spaceAfter`,
+  `lineHeight`, `indentLeft`, `indentRight`, `keepNext`, `shading` and `borders` on an item were
+  accepted and then ignored. They are now written and read back. **Consumer action:** remove them from
+  items where you do not want them to show.
+- **BREAKING: `bold`, `italic` and `underline` set to `false` are written**, so they win over the style of a heading,
+  a quote or a link, and over the bold of a header row; so is `keepNext: false` on a heading. They used to
+  do nothing. **Consumer action:** leave the key out where you do not mean it.
 - Tests: the fancy-conformance pin moved from 0.71.0 to 0.72.0 (dev-only). No runtime change; nothing to do.
 
 ## [0.23.1] - 2026-12-26

@@ -87,6 +87,9 @@ final class DocxReader
     /** numId → ordered? (level-0 numFmt === decimal-ish) */
     private array $numbering = [];
 
+    /** numId → ilvl → that level's paragraph properties. @var array<int, array<array-key, array<string, mixed>>> */
+    private array $levels = [];
+
     /** zip entry name (without leading word/) → bytes, for media resolution. */
     private array $media = [];
 
@@ -298,6 +301,49 @@ final class DocxReader
     /** Shapes read into the model so far: past {@see Shapes::MAX_SHAPES} a shape is read as its text. */
     private int $shapeCount = 0;
 
+    /** The key a run's properties carry their styled values under, until it is made into a run. */
+    private const STYLED = "\0styled";
+
+    /** The file's styles; null without a styles part, and then nothing but direct formatting is read. */
+    private ?StyleSheet $sheet = null;
+
+    /** The styles the writer would give this document: a value that comes from the file's is surfaced where it differs. */
+    private ?StyleSheet $own = null;
+
+    /** The theme part, whose fonts the styles name. */
+    private ?string $themeXml = null;
+
+    /** The document's own default face: text in it is not code, whatever the face. */
+    private string $defaultFont = StyleSheet::FONT;
+
+    /** The style the writer gives a plain paragraph where one is being read. */
+    private string $plainAs = 'Normal';
+
+    /** True for the paragraphs directly in a header row's cell, which the writer makes bold. */
+    private bool $cellBold = false;
+
+    private const NO_CELL_STYLE = ['key' => '', 'p' => [], 'r' => []];
+
+    /** What the table style brings to the cell being read. @var array{key: string, p: array<string, mixed>, r: array<string, mixed>} */
+    private array $cellStyle = self::NO_CELL_STYLE;
+
+    private const NO_PARA = [
+        'style' => null, 'as' => 'Normal', 'bold' => false, 'item' => null, 'numbering' => [], 'fromStyle' => false,
+        'afterSame' => false, 'beforeSame' => false,
+    ];
+
+    /**
+     * The paragraph being read: its style and the one it is written with; whether
+     * its runs are written bold; for a list item, whether another follows it and
+     * its level; and whether the paragraphs either side have its style.
+     *
+     * @var array<string, mixed>
+     */
+    private array $para = self::NO_PARA;
+
+    /** Kinds of formatting the paragraph being read loses, each reported once for it. @var array<string, true> */
+    private array $paraLost = [];
+
     /** How deep the `mc:AlternateContent` being read is nested, in paragraphs and runs. */
     private int $mcDepth = 0;
 
@@ -376,6 +422,7 @@ final class DocxReader
         $this->openNote = null;
         $this->inNestedNote = false;
         $this->nestedNotes = [];
+        [$this->plainAs, $this->cellBold, $this->cellStyle, $this->para, $this->paraLost] = ['Normal', false, self::NO_CELL_STYLE, self::NO_PARA, []];
 
         $dom = PartXml::textDom($documentXml);
         if ($dom === null) {
@@ -386,6 +433,8 @@ final class DocxReader
         if ($body !== null) {
             $this->comments?->index($body); // every range, before any block is read
         }
+
+        $defaults = $this->loadStyles();
 
         // Canonical title slot: docProps/core.xml dc:title (shared with the
         // Node mirror). When absent, the pre-0.2.0 legacy slot — the first
@@ -425,7 +474,7 @@ final class DocxReader
         if ($dropped > 0) {
             $this->noteShapeAt('/page', 'layout-not-preserved', $dropped);
         }
-        foreach ($this->parseDocDefaults() as $key => $value) {
+        foreach ($defaults as $key => $value) {
             $doc[$key] = $value;
         }
 
@@ -1333,6 +1382,7 @@ final class DocxReader
         };
         $walk($p);
 
+        $this->para = ['style' => $this->styleIdOf($p)] + self::NO_PARA;
         $slots = match (count($segments)) {
             1 => [match ($this->paragraphAlign($p)) {
                 'center' => 'center',
@@ -1356,6 +1406,22 @@ final class DocxReader
         // Size and colour only when they differ from what the writer puts there
         // unasked, as every other optional field in a read document is.
         $rPr = $firstRun !== null ? $this->firstChildByName($firstRun, 'rPr') : null;
+        if ($this->sheet !== null) {
+            [$is] = $this->runStyle($rPr);
+            $size = $is['sz'] ?? StyleSheet::SIZE;
+            if ($size !== 18) {
+                $band['size'] = $size / 2;
+            }
+            if (($is['color'] ?? '') !== '6B7280') {
+                $band['color'] = '#' . (($is['color'] ?? '') !== '' ? $is['color'] : '000000');
+            }
+            if (($is['b'] ?? false) || ($is['i'] ?? false) || ($is['caps'] ?? false) || ($is['smallCaps'] ?? false) || ($is['u'] ?? 'none') !== 'none'
+                || ($is['font'] ?? StyleSheet::FONT) !== $this->defaultFont) {
+                $this->noteShapeAt('/page/' . $kind, 'run-style-dropped'); // a line of text, a size and a colour: nothing else
+            }
+
+            return $band;
+        }
         $sz = $rPr !== null ? $this->firstChildByName($rPr, 'sz') : null;
         $half = $sz !== null ? (int) self::number($this->wAttr($sz, 'val')) : 0;
         if ($half > 0 && $half !== 18) {
@@ -1502,25 +1568,25 @@ final class DocxReader
         return Schema::fieldTokenOf($instr) ?? '';
     }
 
-    /** A paragraph's w:jc, normalised to left / center / right. */
+    /** A band paragraph's alignment, normalised to left / center / right. */
     private function paragraphAlign(DOMElement $p): string
     {
-        $pPr = $this->firstChildByName($p, 'pPr');
-        $jc = $pPr !== null ? $this->firstChildByName($pPr, 'jc') : null;
-        $val = $jc !== null ? (string) $this->wAttr($jc, 'val') : '';
+        $align = $this->alignOf($this->firstChildByName($p, 'pPr'));
 
-        return match ($val) {
-            'center' => 'center',
-            'right', 'end' => 'right',
-            default => 'left',
-        };
+        return in_array($align, ['center', 'right'], true) ? $align : 'left';
     }
 
     /**
+     * The file's styles, and the styles the writer would give a document with the
+     * same defaults. Returns those defaults, `defaultFont` and `defaultSize`: what
+     * a paragraph with no style of its own is set in, where that is not what the
+     * writer uses unasked.
+     *
      * @return array<string, mixed>
      */
-    private function parseDocDefaults(): array
+    private function loadStyles(): array
     {
+        [$this->sheet, $this->own, $this->defaultFont] = [null, null, StyleSheet::FONT];
         if ($this->stylesXml === null) {
             return [];
         }
@@ -1529,25 +1595,45 @@ final class DocxReader
             return [];
         }
 
-        $rPr = $this->firstDescendantByName($dom->documentElement, 'rPrDefault');
-        $rPr = $rPr !== null ? $this->firstChildByName($rPr, 'rPr') : null;
-        if ($rPr === null) {
-            return [];
-        }
-
+        $this->sheet = new StyleSheet($dom->documentElement, $this->themeFonts());
+        $body = $this->sheet->run(null, null, [], '', []);
+        $this->defaultFont = $body['font'] ?? StyleSheet::FONT;
+        $size = $body['sz'] ?? StyleSheet::SIZE;
         $out = [];
-        $rFonts = $this->firstChildByName($rPr, 'rFonts');
-        $ascii = $rFonts !== null ? $this->wAttr($rFonts, 'ascii') : null;
-        if (is_string($ascii) && $ascii !== '' && $ascii !== 'Calibri') {
-            $out['defaultFont'] = $ascii;
+        if ($this->defaultFont !== 'Calibri') {
+            $out['defaultFont'] = $this->defaultFont;
         }
-        $sz = $this->firstChildByName($rPr, 'sz');
-        $val = $sz !== null ? self::number($this->wAttr($sz, 'val')) : null;
-        if ($val !== null && $val > 0 && (int) $val !== 22) {
-            $out['defaultSize'] = self::tidy($val / 2);
+        if ($size !== 22) {
+            $out['defaultSize'] = self::tidy($size / 2);
+        }
+        $this->own = new StyleSheet(PartXml::textDom(DocxWriter::ownStyles($out))->documentElement);
+
+        return $out;
+    }
+
+    /**
+     * The Latin faces of the document's theme, which a style names as "minor" and "major".
+     *
+     * @return array{minor: ?string, major: ?string}
+     */
+    private function themeFonts(): array
+    {
+        $out = ['minor' => null, 'major' => null];
+        $dom = $this->themeXml !== null ? PartXml::textDom($this->themeXml) : null;
+        $scheme = $dom?->documentElement !== null ? $this->firstDescendantByName($dom->documentElement, 'fontScheme') : null;
+        foreach (array_keys($out) as $which) {
+            $latin = $this->firstChildByName($this->firstChildByName($scheme, $which . 'Font'), 'latin');
+            $face = $latin !== null ? $this->wAttr($latin, 'typeface') : null;
+            $out[$which] = $face !== '' ? $face : null;
         }
 
         return $out;
+    }
+
+    /** A `w:highlight` name as RRGGBB; '' for none and for a name that is not one. */
+    public static function highlightHex(?string $name): string
+    {
+        return ltrim(self::HIGHLIGHT_COLORS[$name ?? ''] ?? '', '#');
     }
 
     /** Read only verified payloads; archive validation precedes XML parsing. */
@@ -1564,12 +1650,16 @@ final class DocxReader
         $this->loadFootnotes($zip, $relsXml);
         $this->comments = DocxComments::load($zip, $relsXml);
         $numberingXml = $zip->read('word/numbering.xml');
+        $this->levels = [];
         $this->numbering = $numberingXml !== null ? $this->parseNumbering($numberingXml) : [];
         $this->coreXml = $zip->read('docProps/core.xml');
         $settingsTarget = $relsXml !== null ? $this->relTargetOfType($relsXml, 'settings') : null;
         $settingsXml = $settingsTarget !== null ? $zip->read('word/' . ltrim(str_replace('\\', '/', $settingsTarget), '/')) : null;
         $this->evenAndOddHeaders = $settingsXml !== null && $this->settingsEvenAndOdd($settingsXml);
         $this->stylesXml = $zip->read('word/styles.xml');
+        $themeTarget = $this->stylesXml !== null && $relsXml !== null ? $this->relTargetOfType($relsXml, 'theme') : null;
+        $this->themeXml = $themeTarget === null ? null
+            : $zip->read(str_starts_with($themeTarget, '/') ? ltrim($themeTarget, '/') : 'word/' . str_replace('\\', '/', $themeTarget));
         $this->media = [];
         $this->bandParts = [];
         $this->bandRels = [];
@@ -1815,7 +1905,7 @@ final class DocxReader
      *
      * @return array<string, mixed>|null
      */
-    private function formatEntry(?DOMElement $rPr): ?array
+    private function formatEntry(?DOMElement $rPr, ?string $link): ?array
     {
         $change = $this->firstChildByName($rPr, 'rPrChange');
         if ($change === null) {
@@ -1823,12 +1913,12 @@ final class DocxReader
         }
         $old = $this->firstChildByName($change, 'rPr');
         $lost = $this->loseInto(0);
-        $props = $old !== null ? $this->parseRunProperties($old) : [];
+        $props = $this->styledRun($old !== null ? $this->parseRunProperties($old) : [], $this->runStyle($old), $link);
         $lost = $this->loseInto($lost);
         $from = [];
         foreach (Revisions::RUN_FORMAT_KEYS as $key) {
-            if (in_array($key, ['bold', 'italic', 'underline', 'strike', 'code', 'smallCaps'], true) ? !empty($props[$key]) : isset($props[$key])) {
-                $from[$key] = in_array($key, ['bold', 'italic', 'underline', 'strike', 'code', 'smallCaps'], true) ? true : $props[$key];
+            if (isset($props[$key])) {
+                $from[$key] = $props[$key];
             }
         }
 
@@ -1885,17 +1975,8 @@ final class DocxReader
                 || ($this->firstChildByName($old, 'numPr') === null) !== ($this->firstChildByName($pPr, 'numPr') === null)) {
                 $this->revUnkept++; // a style or list change: the model keeps the paragraph as it is now
             }
-            $from = [];
-            $jc = $this->firstChildByName($old, 'jc');
-            $align = $jc !== null ? match ($this->wAttr($jc, 'val')) {
-                'center' => 'center',
-                'right', 'end' => 'right',
-                'both', 'distribute' => 'justify',
-                default => null,
-            } : null;
-            if ($align !== null) {
-                $from['align'] = $align;
-            }
+            $align = $this->alignOf($old);
+            $from = $align !== null ? ['align' => $align] : [];
             $lost = $this->loseInto(0);
             $from += $this->parseParagraphProperties($old);
             $rev['format'] = $this->revisionEntry($change) + ['from' => $this->soundFrom($from, $this->loseInto($lost))];
@@ -2143,11 +2224,34 @@ final class DocxReader
         $saved = [$this->rels, $this->revArrival, $this->revDeparture, $this->runFormat, $this->openMoves, $this->inFootnote, $this->inTextBox, $this->boxSpill, $this->openNote];
         [$this->rels, $this->revArrival, $this->revDeparture, $this->runFormat, $this->openMoves, $this->inFootnote, $this->inTextBox, $this->boxSpill, $this->openNote]
             = [$this->footnoteRels, null, null, null, ['from' => [], 'to' => []], true, false, [], $id];
+        $place = $this->enter('FootnoteText');
         try {
             return $this->withoutRefusedInFootnote($this->parseBlockContainer($this->footnoteNodes[$id]));
         } finally {
             [$this->rels, $this->revArrival, $this->revDeparture, $this->runFormat, $this->openMoves, $this->inFootnote, $this->inTextBox, $this->boxSpill, $this->openNote] = $saved;
+            $this->leave($place);
         }
+    }
+
+    /**
+     * Into blocks the writer sets as `$as` (a footnote, a quote, a cell): returns
+     * where the reader was, for {@see leave()}.
+     *
+     * @param  array{key: string, p: array<string, mixed>, r: array<string, mixed>}|null  $cell  null: the same table cell, or none
+     * @return list<mixed>
+     */
+    private function enter(string $as, bool $bold = false, ?array $cell = self::NO_CELL_STYLE): array
+    {
+        $was = [$this->plainAs, $this->cellBold, $this->cellStyle, $this->para, $this->paraLost];
+        [$this->plainAs, $this->cellBold, $this->cellStyle, $this->paraLost] = [$as, $bold, $cell ?? $this->cellStyle, []];
+
+        return $was;
+    }
+
+    /** @param  list<mixed>  $was */
+    private function leave(array $was): void
+    {
+        [$this->plainAs, $this->cellBold, $this->cellStyle, $this->para, $this->paraLost] = $was;
     }
 
     /**
@@ -2241,17 +2345,20 @@ final class DocxReader
 
     /**
      * numbering.xml → numId => ordered bool (from the level-0 numFmt of the
-     * referenced abstract numbering). Unknown numIds read as unordered.
+     * referenced abstract numbering). Unknown numIds read as unordered. Each
+     * level's own paragraph properties go to `$levels`.
      *
      * @return array<int, bool>
      */
     private function parseNumbering(string $xml): array
     {
+        $this->levels = [];
         $dom = PartXml::textDom($xml);
         if ($dom === null || $dom->documentElement === null) {
             return [];
         }
 
+        $abstractLevels = []; // abstractNumId → ilvl → pPr map
         $orderedFormats = ['decimal', 'decimalZero', 'lowerLetter', 'upperLetter', 'lowerRoman', 'upperRoman', 'ordinal', 'cardinalText', 'ordinalText'];
 
         $abstractOrdered = []; // abstractNumId → bool
@@ -2260,17 +2367,22 @@ final class DocxReader
                 continue;
             }
             $abstractId = $this->wAttr($node, 'abstractNumId');
-            $isOrdered = false;
+            $isOrdered = null;
+            $levels = [];
             foreach ($node->childNodes as $lvl) {
-                if ($lvl instanceof DOMElement && $lvl->localName === 'lvl' && $this->wAttr($lvl, 'ilvl') === '0') {
+                if (!$lvl instanceof DOMElement || $lvl->localName !== 'lvl') {
+                    continue;
+                }
+                $ilvl = $this->wAttr($lvl, 'ilvl') ?? '';
+                if ($ilvl === '0' && $isOrdered === null) {
                     $fmt = $this->firstChildByName($lvl, 'numFmt');
                     $isOrdered = $fmt !== null && in_array($this->wAttr($fmt, 'val'), $orderedFormats, true);
-
-                    break;
                 }
+                $levels[$ilvl] ??= StyleSheet::pPr($this->firstChildByName($lvl, 'pPr'));
             }
             if ($abstractId !== null) {
-                $abstractOrdered[$abstractId] = $isOrdered;
+                $abstractOrdered[$abstractId] = $isOrdered ?? false;
+                $abstractLevels[$abstractId] = $levels;
             }
         }
 
@@ -2284,6 +2396,7 @@ final class DocxReader
             $abstractId = $ref !== null ? $this->wAttr($ref, 'val') : null;
             if ($numId !== null) {
                 $map[(int) $numId] = $abstractOrdered[$abstractId ?? ''] ?? false;
+                $this->levels[(int) $numId] = $abstractLevels[$abstractId ?? ''] ?? [];
             }
         }
 
@@ -2427,7 +2540,7 @@ final class DocxReader
                 continue; // unknown body-level construct — skip
             }
 
-            $p = $this->parseParagraphNode($node);
+            $p = $this->parseParagraphNode($node, $insideQuote);
             // A column break is a block only where the model can hold one: a body
             // paragraph or heading at the top level, in a section it reads with
             // columns. Anywhere else (a list item, code, a quote, a table cell, a
@@ -2452,6 +2565,10 @@ final class DocxReader
                 array_push($blocks, ...$p['leading']);
             }
 
+            if ($p['breakBefore'] && ($p['numPr'] !== null || $p['style'] === 'CodeBlock' || $p['style'] === 'Quote' && !$insideQuote)) {
+                $this->noteShape('layout-not-preserved'); // nothing breaks inside a list, code or a quote
+            }
+
             // Lists group before style handling — numPr wins.
             if ($p['numPr'] !== null) {
                 $flushCode();
@@ -2462,7 +2579,7 @@ final class DocxReader
                 if ($pendingList !== [] && $ilvl === 0 && $pendingList[0]['ordered'] !== $ordered) {
                     $flushList();
                 }
-                $pendingList[] = ['ilvl' => $ilvl, 'ordered' => $ordered, 'runs' => $p['runs']]
+                $pendingList[] = ['ilvl' => $ilvl, 'ordered' => $ordered, 'runs' => $p['runs'], 'props' => ($p['align'] !== null ? ['align' => $p['align']] : []) + $p['props']]
                     + ($p['revision'] !== null ? ['revision' => array_intersect_key($p['revision'], array_flip(Revisions::ITEM_KINDS))] : []);
                 if (isset($p['revision']['format'])) {
                     $this->revUnkept++; // a list item has no paragraph formatting to change
@@ -2493,6 +2610,7 @@ final class DocxReader
                 if ($p['align'] !== null) {
                     $para['align'] = $p['align'];
                 }
+                $para += $p['props'];
                 if ($p['revision'] !== null) {
                     $para['revision'] = $p['revision'];
                 }
@@ -2510,6 +2628,9 @@ final class DocxReader
 
             if ($topLevel && $p['style'] === 'Title' && $this->title === null) {
                 $this->title = $this->plainText($this->flattenRevisions($p));
+                if ($this->sheet !== null) {
+                    $this->noteShape('layout-not-preserved'); // the title is kept, but no longer stands on the page
+                }
 
                 continue;
             }
@@ -2526,11 +2647,17 @@ final class DocxReader
             }
             $revision = $kept ? ['revision' => $p['revision']] : [];
 
-            $level = null;
-            if ($p['style'] !== null && preg_match('/^Heading([1-9])$/', $p['style'], $m) === 1) {
-                $level = min((int) $m[1], 6);
-            } elseif ($p['outlineLvl'] !== null) {
-                $level = min($p['outlineLvl'] + 1, 6);
+            $level = $p['level'];
+            if ($p['breakBefore']) {
+                // A page break block, where the model takes one and there is not one already.
+                $last = $blocks !== [] ? $blocks[count($blocks) - 1]['type'] : 'pageBreak';
+                if ($topLevel && !$this->inBand && !$this->inFootnote && !$this->inTextBox) {
+                    if ($last !== 'pageBreak' && ($hasText || $p['images'] !== [])) {
+                        $blocks[] = ['type' => 'pageBreak'];
+                    }
+                } else {
+                    $this->noteShape('layout-not-preserved');
+                }
             }
 
             if ($split) {
@@ -2817,7 +2944,7 @@ final class DocxReader
             }
             $level = $next;
         }
-        $read = $this->parseParagraphNode($copy);
+        $read = $this->parseParagraphNode($copy, plain: true);
         $blocks = [];
         $holdsComment = $read['images'] === [] && array_filter(array_column($read['runs'], 'comments')) !== []; // a point: no text of its own
         if ($this->plainText($read['runs']) !== '' || self::holdsFootnote($read['runs']) || $holdsComment) {
@@ -3058,6 +3185,7 @@ final class DocxReader
     private function readTextBox(DOMElement $content, array $shape): array
     {
         $saved = [$this->inTextBox, $this->contentWidth, $this->commentRun, $this->revArrival, $this->revDeparture, $this->runFormat];
+        $place = $this->enter('Normal');
         if ($this->preserveTrackedChanges && !$this->inTextBox) {
             $this->revUnkept += $this->revisionsIn($content); // accepted: a text box carries none
         }
@@ -3068,6 +3196,7 @@ final class DocxReader
             $blocks = $this->parseBlockContainer($content);
         } finally {
             [$this->inTextBox, $this->contentWidth, $this->commentRun, $this->revArrival, $this->revDeparture, $this->runFormat] = $saved;
+            $this->leave($place);
         }
 
         return Shapes::flattenList($blocks);
@@ -3257,10 +3386,15 @@ final class DocxReader
         }
 
         if ($tag === DocxWriter::SDT_TAG_QUOTE) {
-            return [[
-                'type' => 'quote',
-                'blocks' => $this->parseBlockContainer($content, false, true),
-            ]];
+            $place = $this->enter('Quote', cell: null);
+            try {
+                return [[
+                    'type' => 'quote',
+                    'blocks' => $this->parseBlockContainer($content, false, true),
+                ]];
+            } finally {
+                $this->leave($place);
+            }
         }
 
         // Code: one line per direct w:p child; language from the tag suffix.
@@ -3283,16 +3417,15 @@ final class DocxReader
 
     /**
      * @return array{
-     *   style: ?string, align: ?string, outlineLvl: ?int,
+     *   style: ?string, align: ?string, level: ?int, breakBefore: bool,
      *   numPr: ?array{0: int, 1: int}, bottomBorder: bool, pageBreak: bool,
      *   codeLanguage: ?string,
      *   runs: list<array<string, mixed>>, images: list<array<string, mixed>>
      * }
      */
-    private function parseParagraphNode(DOMElement $p): array
+    private function parseParagraphNode(DOMElement $p, bool $insideQuote = false, bool $plain = false): array
     {
         $style = null;
-        $align = null;
         $outlineLvl = null;
         $numPr = null;
         $bottomBorder = false;
@@ -3303,15 +3436,6 @@ final class DocxReader
             $styleNode = $this->firstChildByName($pPr, 'pStyle');
             if ($styleNode !== null) {
                 $style = $this->wAttr($styleNode, 'val');
-            }
-            $jc = $this->firstChildByName($pPr, 'jc');
-            if ($jc !== null) {
-                $align = match ($this->wAttr($jc, 'val')) {
-                    'center' => 'center',
-                    'right', 'end' => 'right',
-                    'both', 'distribute' => 'justify',
-                    default => null,
-                };
             }
             $outline = $this->firstChildByName($pPr, 'outlineLvl');
             $lvl = $outline !== null ? self::number($this->wAttr($outline, 'val')) : null;
@@ -3334,6 +3458,48 @@ final class DocxReader
             }
         }
 
+        // What the paragraph's style makes it: a heading by its name or its outline
+        // level (9 is body text), a list item by its numbering.
+        $is = $this->sheet?->paragraph($style, $this->cellStyle['p'], $direct = StyleSheet::pPr($pPr)) ?? [];
+        $level = null;
+        if ($style !== null && preg_match('/^Heading([1-9])$/D', $style, $m) === 1) {
+            $level = min((int) $m[1], 6);
+        } else {
+            $level = $outlineLvl === null ? $this->sheet?->headingLevel($style) : null;
+            $outlineLvl ??= $is['outline'] ?? null;
+            $level ??= $outlineLvl !== null && $outlineLvl < 9 ? $outlineLvl + 1 : null;
+            $level = $level !== null ? min($level, 6) : null;
+        }
+        $fromStyle = false;
+        if ($numPr === null && $this->sheet !== null && !isset($direct['numId']) && ($is['numId'] ?? 0) > 0) {
+            if ($level !== null) {
+                $this->paraLost['layout-not-preserved'] = true; // a numbered heading: the number is not in the model
+            } elseif (isset($this->numbering[$is['numId']]) && $style !== 'CodeBlock') {
+                $numPr = [max(0, min(5, $is['ilvl'] ?? 0)), $is['numId']];
+                $fromStyle = true;
+            }
+        }
+        $as = match (true) {
+            $plain => $this->plainAs,
+            $numPr !== null => 'ListParagraph',
+            $style === 'Quote' && !$insideQuote => 'Quote',
+            $level !== null => 'Heading' . $level,
+            default => $this->plainAs,
+        };
+        $this->para = [
+            'style' => $style,
+            'as' => $as,
+            'bold' => $this->cellBold && ($as === $this->plainAs || $level !== null && $as === 'Heading' . $level),
+            'item' => $numPr,
+            'numbering' => $numPr !== null ? ($this->levels[$numPr[1]][$numPr[0]] ?? []) : [],
+            'fromStyle' => $fromStyle,
+            'afterSame' => ($is['contextualSpacing'] ?? false) && $this->sameStyle($style, $this->siblingBlock($p, false)),
+            'beforeSame' => ($is['contextualSpacing'] ?? false) && $this->sameStyle($style, $this->siblingBlock($p, true)),
+        ];
+        if ($numPr !== null && $this->sheet !== null) {
+            $this->para['last'] = !$this->isItem($this->siblingBlock($p, true));
+        }
+        $align = $this->alignOf($pPr);
         $props = $this->parseParagraphProperties($pPr);
 
         // Pre-0.2.0 code-language bookmark convention (`LastWordCode_{lang}`)
@@ -3374,6 +3540,15 @@ final class DocxReader
             }
         }
         $runs = $this->resolveBookmarks($runs);
+        if (($is['tabs'] ?? false) && str_contains($this->plainText($runs), "\t")) {
+            $this->paraLost['layout-not-preserved'] = true; // tab stops: Word's own are used
+        }
+        if (trim($this->plainText($runs)) !== '') {
+            foreach ($this->paraLost as $kind => $_) {
+                $this->noteShape($kind);
+            }
+        }
+        $this->paraLost = [];
 
         // The runs between column breaks, for a paragraph that splits there; and
         // the runs with each break a newline, for one that cannot.
@@ -3396,7 +3571,8 @@ final class DocxReader
             'style' => $style,
             'align' => $align,
             'props' => $props,
-            'outlineLvl' => $outlineLvl,
+            'level' => $level,
+            'breakBefore' => $is['pageBreakBefore'] ?? false,
             'numPr' => $numPr,
             'bottomBorder' => $bottomBorder,
             'pageBreak' => $state['pageBreak'],
@@ -3411,16 +3587,20 @@ final class DocxReader
 
     /**
      * Paragraph properties back into the model — the same set `paragraph`,
-     * `heading` and a list item all accept. `align` is left to the caller,
-     * which already computed it.
+     * `heading` and a list item all accept -- with what the paragraph's style
+     * gives it where the writer's own style would not. `align` is
+     * {@see alignOf()}'s.
      *
      * @return array<string, mixed>
      */
     private function parseParagraphProperties(?DOMElement $pPr): array
     {
-        if ($pPr === null) {
-            return [];
-        }
+        return $this->styledParagraph($pPr !== null ? $this->directParagraphProperties($pPr) : [], $pPr);
+    }
+
+    /** @return array<string, mixed> */
+    private function directParagraphProperties(DOMElement $pPr): array
+    {
         $out = [];
 
         $spacing = $this->firstChildByName($pPr, 'spacing');
@@ -3432,7 +3612,7 @@ final class DocxReader
                 }
             }
             $line = self::number($this->wAttr($spacing, 'line'));
-            if ($line !== null && $this->wAttr($spacing, 'lineRule') === 'auto') {
+            if ($line !== null && ($this->wAttr($spacing, 'lineRule') ?? ($this->sheet !== null ? 'auto' : '')) === 'auto') {
                 $line = round($line / 240, 3);
                 if ($line > 0) {
                     $out['lineHeight'] = $line;
@@ -3471,6 +3651,167 @@ final class DocxReader
         }
 
         return $out;
+    }
+
+    /**
+     * The paragraph being read, as its style and its place in a list set it.
+     *
+     * @return array<string, mixed>
+     */
+    private function paragraphStyle(?DOMElement $pPr): array
+    {
+        return $this->sheet->paragraph($this->para['style'], $this->cellStyle['p'], StyleSheet::pPr($pPr), $this->para['numbering'], $this->para['fromStyle']);
+    }
+
+    /** A paragraph's alignment, its style's when it has none of its own; null for left. */
+    private function alignOf(?DOMElement $pPr): ?string
+    {
+        $jc = $this->firstChildByName($pPr, 'jc');
+        $value = $jc !== null || $this->sheet === null ? ($jc !== null ? $this->wAttr($jc, 'val') : null) : ($this->paragraphStyle($pPr)['jc'] ?? null);
+
+        return match ($value) {
+            'center' => 'center',
+            'right', 'end' => 'right',
+            'both', 'distribute' => 'justify',
+            default => null,
+        };
+    }
+
+    /**
+     * A paragraph's own properties, plus what its style gives it where the
+     * writer's own style would not. A value the paragraph states itself is kept as
+     * it is, except a space that contextual spacing closes.
+     *
+     * @param  array<string, mixed>  $props
+     * @return array<string, mixed>
+     */
+    private function styledParagraph(array $props, ?DOMElement $pPr): array
+    {
+        if ($this->sheet === null) {
+            return $props;
+        }
+        $is = $this->paragraphStyle($pPr);
+        $was = $this->own->paragraph($this->para['as'], [], []);
+        $item = $this->para['item'];
+        $approximated = false;
+
+        // Space either side. Between two paragraphs of a style with contextual
+        // spacing there is none; HTML's automatic spacing is 14pt, and none in a list.
+        $space = [];
+        foreach (['before' => 'afterSame', 'after' => 'beforeSame'] as $side => $same) {
+            $key = $side === 'before' ? 'spaceBefore' : 'spaceAfter';
+            $space[$side] = $is[$side] ?? 0;
+            if ($is[$side . 'Auto'] ?? false) {
+                $space[$side] = $item !== null ? 0 : 280;
+                $approximated = true;
+                unset($props[$key]);
+            }
+            if ($this->para[$same]) {
+                $space[$side] = 0;
+                unset($props[$key]);
+            }
+        }
+        if (!isset($props['spaceBefore']) && $space['before'] !== ($was['before'] ?? 0)) {
+            $props['spaceBefore'] = self::points($space['before']);
+        }
+        // The writer's list items touch until one of them says otherwise.
+        $touching = $item !== null && !$this->para['last'] && !isset($props['spaceBefore']);
+        if (!isset($props['spaceAfter']) && $space['after'] !== ($touching ? 0 : $was['after'])) {
+            $props['spaceAfter'] = self::points($space['after']);
+        }
+
+        if (!isset($props['lineHeight'])) {
+            $line = $is['line'] ?? 240;
+            $rule = $is['lineRule'] ?? 'auto';
+            if ($rule !== 'auto') {
+                // A height in points: the multiple of the text's own line that comes to it.
+                $single = ($this->sheet->run($this->para['style'], null, $this->cellStyle['r'], $this->cellStyle['key'], [])['sz'] ?? StyleSheet::SIZE) * 12;
+                $line = $rule === 'atLeast' && $line <= $single ? 240 : (int) round($line * 240 / $single);
+                $approximated = $approximated || $line !== 240;
+            }
+            if ($line > 0 && $line !== $was['line']) {
+                $props['lineHeight'] = round($line / 240, 3);
+            }
+        }
+
+        $left = $item !== null ? 720 * ($item[0] + 1) : ($was['left'] ?? 0);
+        if (!isset($props['indentLeft']) && ($is['left'] ?? 0) !== $left && ($item === null || isset($is['left']))) {
+            $props['indentLeft'] = self::points($is['left'] ?? 0);
+        }
+        if (!isset($props['indentRight']) && ($is['right'] ?? 0) !== ($was['right'] ?? 0)) {
+            $props['indentRight'] = self::points($is['right']);
+        }
+        $approximated = $approximated || ($is['first'] ?? 0) !== 0 && ($item === null || $is['first'] !== -360);
+
+        $keeps = $is['keepNext'] ?? false;
+        if ($keeps !== ($was['keepNext'] ?? false)) {
+            $props['keepNext'] = $keeps;
+        }
+        if (!isset($props['shading']) && ($is['shd'] ?? '') !== '') {
+            $props['shading'] = '#' . $is['shd'];
+        }
+        foreach (self::BOX_EDGES as $edge) {
+            if (!isset($props['borders'][$edge]) && isset($is['edge.' . $edge])) {
+                $border = $this->parseBorderEdge($is['edge.' . $edge]);
+                if (($border['style'] ?? null) !== 'none') {
+                    $props['borders'][$edge] = $border;
+                }
+            }
+        }
+
+        if ($approximated && $this->lost === null) {
+            $this->paraLost['layout-not-preserved'] = true;
+        }
+
+        $out = [];
+        foreach (['spaceBefore', 'spaceAfter', 'lineHeight', 'indentLeft', 'indentRight', 'keepNext', 'shading', 'borders'] as $key) {
+            if (isset($props[$key])) {
+                $out[$key] = $props[$key];
+            }
+        }
+
+        return $out;
+    }
+
+    /** The paragraph or table before or after a block, past markup that is neither; null for none. */
+    private function siblingBlock(DOMElement $p, bool $next): ?DOMElement
+    {
+        $node = $p;
+        while (($node = $next ? $node->nextSibling : $node->previousSibling) !== null) {
+            if ($node instanceof DOMElement && in_array($node->localName, ['p', 'tbl', 'sdt', 'customXml'], true)) {
+                return $node;
+            }
+        }
+
+        return null;
+    }
+
+    /** Whether a neighbour is a paragraph of the same style. */
+    private function sameStyle(?string $style, ?DOMElement $other): bool
+    {
+        if ($other?->localName !== 'p') {
+            return false;
+        }
+
+        return $this->sheet->paragraphStyle($this->styleIdOf($other)) === $this->sheet->paragraphStyle($style);
+    }
+
+    private function styleIdOf(DOMElement $p): ?string
+    {
+        $pStyle = $this->firstChildByName($this->firstChildByName($p, 'pPr'), 'pStyle');
+
+        return $pStyle !== null ? $this->wAttr($pStyle, 'val') : null;
+    }
+
+    /** Whether a neighbour is a list item, so that the writer sets the two against each other. */
+    private function isItem(?DOMElement $other): bool
+    {
+        if ($other?->localName !== 'p') {
+            return false;
+        }
+        $is = $this->sheet->paragraph($this->styleIdOf($other), [], StyleSheet::pPr($this->firstChildByName($other, 'pPr')));
+
+        return ($is['numId'] ?? 0) > 0;
     }
 
     /** Twips → points, kept exact for the halves the writer can emit. */
@@ -3809,7 +4150,8 @@ final class DocxReader
         if ($rPr !== null) {
             $props = $this->parseRunProperties($rPr);
         }
-        $this->runFormat = $this->preserving() ? $this->formatEntry($rPr) : null;
+        $props[self::STYLED] = $this->runStyle($rPr);
+        $this->runFormat = $this->preserving() ? $this->formatEntry($rPr, $link) : null;
         $deleted = $this->revDeparture !== null;
 
         $out = [];
@@ -4003,10 +4345,11 @@ final class DocxReader
     {
         $state['seenText'] = true;
 
+        $props = $this->styledRun($props, $props[self::STYLED] ?? null, $link, $text);
         $run = ['text' => $text];
         foreach (['bold', 'italic', 'underline', 'strike', 'code', 'smallCaps'] as $flag) {
-            if (!empty($props[$flag])) {
-                $run[$flag] = true;
+            if (isset($props[$flag])) {
+                $run[$flag] = $props[$flag];
             }
         }
         if ($link !== null && $link !== '') {
@@ -4033,6 +4376,96 @@ final class DocxReader
         }
 
         return $run;
+    }
+
+    /**
+     * What a run is set in once its styles are counted, and what of that it says
+     * itself. Null without a styles part.
+     *
+     * @return array{0: array<string, mixed>, 1: array<string, mixed>}|null
+     */
+    private function runStyle(?DOMElement $rPr): ?array
+    {
+        if ($this->sheet === null) {
+            return null;
+        }
+        $direct = $this->sheet->rPr($rPr);
+        $rStyle = $this->firstChildByName($rPr, 'rStyle');
+
+        return [
+            $this->sheet->run($this->para['style'], $rStyle !== null ? $this->wAttr($rStyle, 'val') : null, $this->cellStyle['r'], $this->cellStyle['key'], $direct),
+            $direct,
+        ];
+    }
+
+    /**
+     * A run's own properties, plus what its styles give it where the writer's own
+     * styles would not. A value the run states itself is kept as it is; a flag is
+     * `false` only where the writer's style would turn it on.
+     *
+     * @param  array<string, mixed>  $props
+     * @param  array{0: array<string, mixed>, 1: array<string, mixed>}|null  $style
+     * @return array<string, mixed>
+     */
+    private function styledRun(array $props, ?array $style, ?string $link, string $text = ''): array
+    {
+        unset($props[self::STYLED]);
+        if ($style === null) {
+            return array_filter($props, static fn (mixed $value): bool => $value !== false);
+        }
+        [$is, $direct] = $style;
+
+        $font = $is['font'] ?? StyleSheet::FONT;
+        if (isset($props['font']) && $props['font'] !== ($direct['font'] ?? null)) {
+            unset($props['font']); // the theme's face, not the one written beside it
+        }
+        if (empty($props['code']) && !isset($props['font']) && $font !== $this->defaultFont && in_array(strtolower($font), self::MONO_FONTS, true)) {
+            $props['code'] = true;
+        }
+        $code = !empty($props['code']);
+        $was = $this->own->run($this->para['as'], $code ? 'InlineCode' : ($link !== null && $link !== '' ? 'Hyperlink' : null), [], '', []);
+
+        foreach (['bold' => 'b', 'italic' => 'i', 'underline' => 'u', 'strike' => 'strike', 'smallCaps' => 'smallCaps'] as $flag => $key) {
+            $on = $key === 'u' ? ($is['u'] ?? 'none') !== 'none' : ($is[$key] ?? false);
+            $unasked = $key === 'u' ? ($was['u'] ?? 'none') !== 'none' : ($was[$key] ?? false);
+            // A header cell's text is bold in the file as well, so it says so either way.
+            $forced = $flag === 'bold' && $this->para['bold'];
+            if ($on && (!$unasked || $forced || !empty($props[$flag]))) {
+                $props[$flag] = true;
+            } elseif (!$on && ($unasked || $forced)) {
+                $props[$flag] = false;
+            } else {
+                unset($props[$flag]);
+            }
+        }
+        if (!isset($props['color']) && ($is['color'] ?? '') !== ($was['color'] ?? '')) {
+            $props['color'] = '#' . (($is['color'] ?? '') !== '' ? $is['color'] : '000000');
+        }
+        if (!isset($props['highlight']) && !isset($direct['hl']) && !isset($direct['shd'])) {
+            $fill = ($is['hl'] ?? '') !== '' ? $is['hl'] : ($is['shd'] ?? '');
+            if ($fill !== '' && $fill !== ($was['shd'] ?? '')) {
+                $props['highlight'] = '#' . $fill;
+            }
+        }
+        $size = $is['sz'] ?? StyleSheet::SIZE;
+        if (!isset($props['size']) && $size !== $was['sz']) {
+            $props['size'] = $size / 2;
+        }
+        if (!$code && !isset($props['font']) && $font !== $was['font']) {
+            $props['font'] = $font;
+        }
+        if (!isset($props['letterSpacing']) && ($is['spacing'] ?? 0) !== 0) {
+            $props['letterSpacing'] = $is['spacing'] / 20;
+        }
+
+        if ($this->lost === null && trim($text) !== ''
+            && (($is['caps'] ?? false) || ($is['vanish'] ?? false) || ($is['dstrike'] ?? false) || ($is['effect'] ?? false)
+                || !in_array($is['u'] ?? 'none', ['none', 'single'], true) || ($is['vertAlign'] ?? 'baseline') !== 'baseline'
+                || ($is['position'] ?? 0) !== 0 || ($is['w'] ?? 100) !== 100)) {
+            $this->paraLost['run-style-dropped'] = true;
+        }
+
+        return $props;
     }
 
     /** Whether every complex field in the paragraph begins and ends in it. */
@@ -4397,6 +4830,37 @@ final class DocxReader
             }
         }
 
+        // What the table's style gives it. A table style is read for what the model
+        // holds: borders, cell margins, and by part of the table (the header row,
+        // the first column, the bands) shading and text. Lines a part draws are not.
+        $style = null;
+        if ($this->sheet !== null) {
+            $tblStyle = $this->firstChildByName($tblPr, 'tblStyle');
+            $id = $tblStyle !== null ? $this->wAttr($tblStyle, 'val') : null;
+            $style = $this->sheet->table($id);
+            $look = $this->tableLook($this->firstChildByName($tblPr, 'tblLook'));
+            $approximated = $style['lines'] && $look !== [];
+            $borders = [];
+            foreach (self::TABLE_EDGES as $edge) {
+                $drawn = $this->firstChildByName($this->firstChildByName($tblPr, 'tblBorders'), $edge) ?? $style['borders'][$edge] ?? null;
+                $border = $this->parseBorderEdge($drawn);
+                if ($border !== null) {
+                    $borders[$edge] = $border;
+                }
+            }
+            if ($borders === []) {
+                $borders = ['top' => ['style' => 'none']]; // no lines at all, which the writer has to be told
+            }
+            if (!$this->isDefaultTableBorders($borders)) {
+                $table['borders'] = $borders;
+            }
+            $margins = array_replace(['top' => 0, 'left' => 0, 'bottom' => 0, 'right' => 0], $style['margins'], StyleSheet::margins($this->firstChildByName($tblPr, 'tblCellMar')));
+            $padding = array_map(static fn (int $w): float|int => self::points($w), $margins);
+            if (!$this->isDefaultCellMargins($padding)) {
+                $table['cellPadding'] = $padding;
+            }
+        }
+
         if ($tblPr !== null) {
             $tblW = $this->firstChildByName($tblPr, 'tblW');
             if ($tblW !== null && $this->wAttr($tblW, 'type') === 'pct') {
@@ -4412,11 +4876,11 @@ final class DocxReader
             if ($jc !== null && in_array($this->wAttr($jc, 'val'), ['center', 'right'], true)) {
                 $table['align'] = $this->wAttr($jc, 'val');
             }
-            $borders = $this->parseBorders($this->firstChildByName($tblPr, 'tblBorders'), self::TABLE_EDGES);
+            $borders = $style === null ? $this->parseBorders($this->firstChildByName($tblPr, 'tblBorders'), self::TABLE_EDGES) : null;
             if ($borders !== null && !$this->isDefaultTableBorders($borders)) {
                 $table['borders'] = $borders;
             }
-            $padding = $this->parseSides($this->firstChildByName($tblPr, 'tblCellMar'));
+            $padding = $style === null ? $this->parseSides($this->firstChildByName($tblPr, 'tblCellMar')) : null;
             if ($padding !== null && !$this->isDefaultCellMargins($padding)) {
                 $table['cellPadding'] = $padding;
             }
@@ -4444,6 +4908,10 @@ final class DocxReader
         // state.
         $laid = [];
         $headers = [];
+        $rowCount = 0;
+        foreach ($tbl->childNodes as $node) {
+            $rowCount += $node instanceof DOMElement && $node->localName === 'tr' ? 1 : 0;
+        }
         foreach ($tbl->childNodes as $node) {
             if (!($node instanceof DOMElement) || $node->localName !== 'tr') {
                 continue;
@@ -4474,16 +4942,26 @@ final class DocxReader
 
                 $cell = null;
                 if ($vMerge !== 'continue') {
-                    $cell = ['blocks' => $this->parseBlockContainer($tc, false, $insideQuote)];
+                    $part = $style !== null ? self::tablePart($style, $look, count($laid), $rowCount, $col, $col + $span >= max(1, count($grid))) : null;
+                    $place = $this->enter('Normal', $header, $part);
+                    try {
+                        $cell = ['blocks' => $this->parseBlockContainer($tc, false, $insideQuote)];
+                    } finally {
+                        $this->leave($place);
+                    }
+                    $shd = $this->firstChildByName($tcPr, 'shd');
+                    $fill = $shd !== null ? $this->hex($this->wAttr($shd, 'fill')) : null;
+                    if ($shd === null && $part !== null && $part['shd'] !== '') {
+                        $fill = '#' . $part['shd'];
+                    }
+                    // A header row's grey came FROM `header`, so it is
+                    // attributable and not surfaced. Any other fill is the
+                    // author's.
+                    if ($fill !== null && !($header && $fill === '#' . self::HEADER_FILL)) {
+                        $cell['shading'] = $fill;
+                    }
+                    $approximated = ($approximated ?? false) || $header && $fill === null && $style !== null; // the writer makes it grey
                     if ($tcPr !== null) {
-                        $shd = $this->firstChildByName($tcPr, 'shd');
-                        $fill = $shd !== null ? $this->hex($this->wAttr($shd, 'fill')) : null;
-                        // A header row's grey came FROM `header`, so it is
-                        // attributable and not surfaced. Any other fill is the
-                        // author's.
-                        if ($fill !== null && !($header && $fill === '#' . self::HEADER_FILL)) {
-                            $cell['shading'] = $fill;
-                        }
                         $cellBorders = $this->parseBorders($this->firstChildByName($tcPr, 'tcBorders'), self::BOX_EDGES);
                         if ($cellBorders !== null) {
                             $cell['borders'] = $cellBorders;
@@ -4506,6 +4984,10 @@ final class DocxReader
                 $col += $span;
             }
             $laid[] = $slots;
+        }
+
+        if ($approximated ?? false) {
+            $this->lose();
         }
 
         // Pass 2: fold each run of continuations back into the cell that
@@ -4543,6 +5025,73 @@ final class DocxReader
         $table['rows'] = $rows;
 
         return $table;
+    }
+
+    /**
+     * Which parts of its style a table turns on, from the attributes or the older
+     * bit mask: `firstRow`, `lastRow`, `firstColumn`, `lastColumn`, `hBand`, `vBand`.
+     *
+     * @return array<string, true>
+     */
+    private function tableLook(?DOMElement $look): array
+    {
+        if ($look === null) {
+            return [];
+        }
+        $mask = $this->wAttr($look, 'val') ?? '';
+        $bits = preg_match('/^[0-9A-Fa-f]{1,8}$/D', $mask) === 1 ? (int) hexdec($mask) : 0;
+        $out = [];
+        foreach (['firstRow' => 0x20, 'lastRow' => 0x40, 'firstColumn' => 0x80, 'lastColumn' => 0x100, 'noHBand' => 0x200, 'noVBand' => 0x400] as $name => $bit) {
+            $said = $this->wAttr($look, $name);
+            $on = $said !== null ? $this->toggleOn($said) : ($bits & $bit) !== 0;
+            $part = ['noHBand' => 'hBand', 'noVBand' => 'vBand'][$name] ?? $name;
+            if ($on === ($part === $name)) {
+                $out[$part] = true;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * What a table style brings to one cell: the whole table's, then its bands',
+     * its columns', its rows' and its corner's, each over the one before.
+     *
+     * @param  array<string, mixed>  $style
+     * @param  array<string, true>  $look
+     * @return array{key: string, p: array<string, mixed>, r: array<string, mixed>, shd: string}
+     */
+    private static function tablePart(array $style, array $look, int $row, int $rows, int $col, bool $lastCol): array
+    {
+        $names = [];
+        $first = isset($look['firstRow']) && $row === 0;
+        $last = isset($look['lastRow']) && $row === $rows - 1;
+        $left = isset($look['firstColumn']) && $col === 0;
+        $right = isset($look['lastColumn']) && $lastCol;
+        if (isset($look['vBand']) && !$left && !$right) {
+            $names[] = ($col - (isset($look['firstColumn']) ? 1 : 0)) % 2 === 0 ? 'band1Vert' : 'band2Vert';
+        }
+        if (isset($look['hBand']) && !$first && !$last) {
+            $names[] = intdiv($row - (isset($look['firstRow']) ? 1 : 0), $style['band']) % 2 === 0 ? 'band1Horz' : 'band2Horz';
+        }
+        array_push($names, ...array_keys(array_filter(['lastCol' => $right, 'firstCol' => $left, 'lastRow' => $last, 'firstRow' => $first])));
+        if ($first || $last) {
+            array_push($names, ...array_keys(array_filter([($first ? 'ne' : 'se') . 'Cell' => $right, ($first ? 'nw' : 'sw') . 'Cell' => $left])));
+        }
+        $out = ['key' => $style['id'], 'p' => $style['p'], 'r' => $style['r'], 'shd' => $style['shd'] ?? ''];
+        foreach ($names as $name) {
+            $part = $style['regions'][$name] ?? null;
+            if ($part !== null) {
+                $out = [
+                    'key' => $out['key'] . '|' . $name,
+                    'p' => array_replace($out['p'], $part['p']),
+                    'r' => array_replace($out['r'], $part['r']),
+                    'shd' => $part['shd'] ?? $out['shd'],
+                ];
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -4789,7 +5338,7 @@ final class DocxReader
                     $parent = &$stack[count($stack) - 1];
                 }
             }
-            $parent[] = ['runs' => $entry['runs']] + (isset($entry['revision']) && $entry['revision'] !== [] ? ['revision' => $entry['revision']] : []);
+            $parent[] = ['runs' => $entry['runs']] + ($entry['props'] ?? []) + (isset($entry['revision']) && $entry['revision'] !== [] ? ['revision' => $entry['revision']] : []);
             unset($parent);
         }
 

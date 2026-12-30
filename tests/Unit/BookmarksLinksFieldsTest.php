@@ -669,7 +669,7 @@ describe('bookmark names match ignoring case, everywhere', function () {
             . '<w:p><w:hyperlink w:anchor="intro">' . blrText('go') . '</w:hyperlink></w:p>'
         ));
 
-        expect($read['blocks'][1]['runs'])->toBe([['text' => 'go', 'link' => '#Intro']])
+        expect($read['blocks'][1]['runs'])->toBe([['text' => 'go', 'underline' => false, 'link' => '#Intro', 'color' => '#000000']]) // no Hyperlink style on it
             ->and($read)->not->toHaveKey('unrepresented');
     });
 
