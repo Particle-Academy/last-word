@@ -283,7 +283,7 @@ final class ToMarkdown
             }
             $text = match ($type) {
                 'paragraph', 'heading' => $this->inline($block['runs'] ?? [], true, $bp === null ? null : $bp . '/runs'),
-                'code' => '`' . str_replace(["\n", '|'], [' ', '\\|'], (string) ($block['text'] ?? '')) . '`',
+                'code' => self::codeSpan(self::oneLine((string) ($block['text'] ?? '')), true),
                 default => null,
             };
             if ($text !== null && $text !== '') {
@@ -462,10 +462,10 @@ final class ToMarkdown
     private function run(array $run, bool $inTable): string
     {
         // Markdown can't nest across lines; flatten hard breaks to spaces.
-        $text = str_replace(["\r\n", "\n"], ' ', (string) ($run['text'] ?? ''));
+        $text = self::oneLine((string) ($run['text'] ?? ''));
 
         if (!empty($run['code'])) {
-            $s = '`' . str_replace('`', ' ', $text) . '`';
+            $s = self::codeSpan($text, $inTable);
         } else {
             $s = $this->escape($text, $inTable);
         }
@@ -479,10 +479,61 @@ final class ToMarkdown
             $s = '**' . $s . '**';
         }
         if (isset($run['link']) && is_string($run['link']) && $run['link'] !== '') {
-            $s = '[' . $s . '](' . $run['link'] . ')';
+            $s = '[' . $s . '](' . ($inTable ? self::cellLink($run['link']) : $run['link']) . ')';
         }
 
         return $s;
+    }
+
+    private static function oneLine(string $text): string
+    {
+        return str_replace(["\r\n", "\r", "\n"], ' ', $text);
+    }
+
+    /**
+     * Text as a code span. In a table a pipe is written `\|`, which GFM reads as a pipe in a
+     * code span too. After an odd number of backslashes it cannot be: `\\|` is a backslash and
+     * the end of the cell. That backslash and pipe stand as plain text between two spans.
+     */
+    private static function codeSpan(string $text, bool $inTable): string
+    {
+        $text = str_replace('`', ' ', $text);
+        if (! $inTable || ! str_contains($text, '|')) {
+            return '`' . $text . '`';
+        }
+        $out = $span = '';
+        $pieces = explode('|', $text);
+        $last = array_pop($pieces);
+        foreach ($pieces as $piece) {
+            if (self::endsInEscape($piece)) {
+                $span .= substr($piece, 0, -1);
+                $out .= ($span === '' ? '' : '`' . $span . '`') . '\\\\\\|';
+                $span = '';
+            } else {
+                $span .= $piece . '\\|';
+            }
+        }
+        $span .= $last;
+
+        return $out . ($span === '' ? '' : '`' . $span . '`');
+    }
+
+    /** A link's address inside a table: a pipe or a line end in it would end the cell or the row. */
+    private static function cellLink(string $link): string
+    {
+        $pieces = explode('|', str_replace(["\r", "\n"], ['%0D', '%0A'], $link));
+        $out = array_pop($pieces);
+        foreach (array_reverse($pieces) as $piece) {
+            $out = $piece . (self::endsInEscape($piece) ? '%7C' : '\\|') . $out;
+        }
+
+        return $out;
+    }
+
+    /** Whether a text ends in an odd number of backslashes. */
+    private static function endsInEscape(string $text): bool
+    {
+        return (strlen($text) - strlen(rtrim($text, '\\'))) % 2 === 1;
     }
 
     private function escape(string $text, bool $inTable = false): string
