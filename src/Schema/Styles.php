@@ -111,7 +111,13 @@ final class Styles
     /** A value in the units the file holds it in: half-points for a size, 240ths for a line, else twips. */
     public static function units(string $property, int|float $value): int
     {
-        return (int) round($value * self::UNITS[$property]);
+        return self::whole($value * self::UNITS[$property]);
+    }
+
+    /** A whole number of the file's units, held to what a 32-bit field takes: a size in points has no upper limit. */
+    public static function whole(float $units): int
+    {
+        return (int) round(max(-2147483647.0, min(2147483647.0, $units)));
     }
 
     /** Whether a property may have this value. */

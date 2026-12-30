@@ -63,7 +63,7 @@ final class DocxTemplate
     private function __construct(
         private readonly ?string $styles,
         private readonly ?string $theme,
-        /** @var list<string> */
+        /** @var array<array-key, int> the ids of its styles, as keys: asked for every block */
         private readonly array $styleIds,
         private readonly ?TemplateSection $section = null,
     ) {}
@@ -134,7 +134,7 @@ final class DocxTemplate
             }
         }
 
-        return new self($styles, $theme === null || $theme === '' ? null : $theme, self::idsIn($styles), $section);
+        return new self($styles, $theme === null || $theme === '' ? null : $theme, array_flip(self::idsIn($styles)), $section);
     }
 
     /**
@@ -192,7 +192,7 @@ final class DocxTemplate
     /** Whether the template defines a paragraph/character style with this id. */
     public function defines(string $styleId): bool
     {
-        return in_array($styleId, $this->styleIds, true);
+        return isset($this->styleIds[$styleId]);
     }
 
     /**

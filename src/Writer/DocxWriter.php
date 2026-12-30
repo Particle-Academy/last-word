@@ -2382,13 +2382,13 @@ final class DocxWriter
     /** Points → twips. */
     private static function twips(mixed $pt): ?int
     {
-        return is_numeric($pt) ? (int) round(((float) $pt) * 20) : null;
+        return is_numeric($pt) ? Styles::whole(((float) $pt) * 20) : null;
     }
 
     /** Points → half-points (w:sz on a run). */
     private static function halfPoints(mixed $pt): ?int
     {
-        return is_numeric($pt) && (float) $pt > 0 ? (int) round(((float) $pt) * 2) : null;
+        return is_numeric($pt) && (float) $pt > 0 ? Styles::whole(((float) $pt) * 2) : null;
     }
 
     /** #RRGGBB → RRGGBB, upper-cased. Anything else is null. */
@@ -2678,7 +2678,7 @@ final class DocxWriter
             $spacing .= ' w:after="' . $after . '"';
         }
         if (is_numeric($block['lineHeight'] ?? null) && (float) $block['lineHeight'] > 0) {
-            $spacing .= ' w:line="' . (int) round(((float) $block['lineHeight']) * 240) . '" w:lineRule="auto"';
+            $spacing .= ' w:line="' . Styles::whole(((float) $block['lineHeight']) * 240) . '" w:lineRule="auto"';
         }
         if ($spacing !== '') {
             $inner .= '<w:spacing' . $spacing . '/>';

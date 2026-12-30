@@ -311,6 +311,9 @@ final class DocxReader
     /** The styles the writer would give this document: a value that comes from the file's is surfaced where it differs. */
     private ?StyleSheet $own = null;
 
+    /** What {@see styleBorder()} has read. @var \WeakMap<DOMElement, array{0: array<string, mixed>|null, 1: int}> */
+    private \WeakMap $styleBorders;
+
     /** The theme part, whose fonts the styles name. */
     private ?string $themeXml = null;
 
@@ -1608,6 +1611,7 @@ final class DocxReader
     private function loadStyles(): array
     {
         [$this->sheet, $this->own, $this->defaultFont] = [null, null, StyleSheet::FONT];
+        $this->styleBorders = new \WeakMap();
         if ($this->stylesXml === null) {
             return [];
         }
@@ -1698,9 +1702,6 @@ final class DocxReader
         $step = null;
         foreach ($this->levels as $levels) {
             foreach ($levels as $level => $p) {
-                if (!is_int($level) || $level > 5) {
-                    continue;
-                }
                 $left = $p['left'] ?? 0;
                 $step ??= $level === 0 ? $left : intdiv($left, $level + 1);
                 if ($left !== min(DocxWriter::MAX_INDENT, $step * ($level + 1))) {
@@ -2479,7 +2480,9 @@ final class DocxReader
                     $fmt = $this->firstChildByName($lvl, 'numFmt');
                     $isOrdered = $fmt !== null && in_array($this->wAttr($fmt, 'val'), $orderedFormats, true);
                 }
-                $levels[$ilvl] ??= StyleSheet::pPr($this->firstChildByName($lvl, 'pPr'));
+                if (preg_match('/^[0-5]$/D', $ilvl) === 1) { // the levels the model has
+                    $levels[$ilvl] ??= StyleSheet::pPr($this->firstChildByName($lvl, 'pPr'));
+                }
             }
             if ($abstractId !== null) {
                 $abstractOrdered[$abstractId] = $isOrdered ?? false;
@@ -3856,7 +3859,7 @@ final class DocxReader
         }
         foreach (self::BOX_EDGES as $edge) {
             if (!isset($props['borders'][$edge]) && isset($is['edge.' . $edge])) {
-                $border = $this->parseBorderEdge($is['edge.' . $edge]);
+                $border = $this->styleBorder($is['edge.' . $edge]);
                 if (($border['style'] ?? null) !== 'none') {
                     $props['borders'][$edge] = $border;
                 }
@@ -4022,6 +4025,30 @@ final class DocxReader
         }
 
         return $out;
+    }
+
+    /**
+     * {@see parseBorderEdge()} for an edge a style draws, which many blocks may
+     * have: read once, and what it loses is told for each.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function styleBorder(?DOMElement $edge): ?array
+    {
+        if ($edge === null) {
+            return null;
+        }
+        if (!isset($this->styleBorders[$edge])) {
+            $was = $this->loseInto(0);
+            $border = $this->parseBorderEdge($edge);
+            $this->styleBorders[$edge] = [$border, $this->loseInto($was)];
+        }
+        [$border, $lost] = $this->styleBorders[$edge];
+        for (; $lost > 0; $lost--) {
+            $this->lose();
+        }
+
+        return $border;
     }
 
     /**
@@ -4946,8 +4973,8 @@ final class DocxReader
             $approximated = $style['lines'] && $look !== [];
             $borders = [];
             foreach (self::TABLE_EDGES as $edge) {
-                $drawn = $this->firstChildByName($this->firstChildByName($tblPr, 'tblBorders'), $edge) ?? $style['borders'][$edge] ?? null;
-                $border = $this->parseBorderEdge($drawn);
+                $drawn = $this->firstChildByName($this->firstChildByName($tblPr, 'tblBorders'), $edge);
+                $border = $drawn !== null ? $this->parseBorderEdge($drawn) : $this->styleBorder($style['borders'][$edge] ?? null);
                 if ($border !== null) {
                     $borders[$edge] = $border;
                 }

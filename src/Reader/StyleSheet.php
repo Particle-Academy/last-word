@@ -32,6 +32,11 @@ final class StyleSheet
 
     private const EDGES = ['top', 'left', 'bottom', 'right'];
 
+    /** The parts of a table a style can set, by `w:tblStylePr` type. */
+    private const PARTS = ['firstRow', 'lastRow', 'firstCol', 'lastCol', 'band1Vert', 'band2Vert', 'band1Horz', 'band2Horz', 'neCell', 'nwCell', 'seCell', 'swCell'];
+
+    private const NO_TABLE = ['id' => 't0', 'p' => [], 'r' => [], 'shd' => null, 'regions' => [], 'borders' => [], 'margins' => [], 'lines' => false, 'band' => 1];
+
     /** Run properties a second style layer flips rather than sets (ECMA-376 17.7.3). */
     private const TOGGLES = ['b', 'i', 'strike', 'smallCaps', 'caps', 'vanish'];
 
@@ -40,6 +45,9 @@ final class StyleSheet
 
     /** @var array<int, array{r: array<string, mixed>, p: array<string, mixed>}> resolved chains, by the style's `n` */
     private array $chains = [];
+
+    /** Used while the styles are linked. @var array<array-key, string> */
+    private array $ids = [];
 
     /** @var array<string, mixed> */
     private array $baseR = [];
@@ -51,7 +59,7 @@ final class StyleSheet
 
     private ?string $defaultTable = null;
 
-    /** @var array<string, array<string, mixed>> */
+    /** @var array<int, array<string, mixed>> resolved table styles, by the style's `n` */
     private array $tables = [];
 
     /** @var array<string, array<string, mixed>> */
@@ -89,6 +97,14 @@ final class StyleSheet
                 }
             }
         }
+        // The one string an id is known by, so that looking a linked style up costs no more when the id is long.
+        foreach ($this->styles as $id => $style) {
+            $this->ids[$id] = (string) $id;
+        }
+        foreach ($this->styles as $id => $style) {
+            $this->styles[$id]['link'] = $style['link'] !== null ? ($this->ids[$style['link']] ?? null) : null;
+        }
+        $this->ids = [];
     }
 
     /** The paragraph style that applies: the one named when it is one, else the default (null: none). */
@@ -170,49 +186,77 @@ final class StyleSheet
     /**
      * A table style's layers: `p`, `r`, `shd` for the whole table and under
      * `regions` for each part of it that has its own, `borders` and `margins` as
-     * the elements that set them, and `lines` when a region draws borders.
+     * the elements that set them, and `lines` when a region draws borders. Each
+     * style is resolved once, over the kept answer for the one it is based on.
      *
      * @return array{id: string, p: array<string, mixed>, r: array<string, mixed>, shd: ?string, regions: array<string, array{p: array<string, mixed>, r: array<string, mixed>, shd: ?string}>, borders: array<string, DOMElement>, margins: array<string, int>, lines: bool, band: int}
      */
     public function table(?string $id): array
     {
         $id = $id !== null && ($this->styles[$id]['type'] ?? null) === 'table' ? $id : ($this->defaultTable ?? '');
-        if (isset($this->tables[$id])) {
-            return $this->tables[$id];
+        $todo = [];
+        $out = self::NO_TABLE;
+        foreach ($this->ancestry($id, 'table', $this->tables) as $style) {
+            $known = $this->tables[$this->styles[$style]['n']] ?? null;
+            if ($known !== null) {
+                $out = $known;
+
+                break;
+            }
+            $todo[] = $style;
         }
-        $out = ['id' => 't' . (count($this->tables) + 1), 'p' => [], 'r' => [], 'shd' => null, 'regions' => [], 'borders' => [], 'margins' => [], 'lines' => false, 'band' => 1];
-        foreach (array_reverse($this->ancestry($id, 'table')) as $style) {
-            $el = $this->styles[$style]['el'];
-            $out['p'] = array_replace($out['p'], $this->styles[$style]['p']);
-            $out['r'] = array_replace($out['r'], $this->styles[$style]['r']);
-            $out['shd'] = self::fill(self::child($el, 'tcPr')) ?? $out['shd'];
-            $tblPr = self::child($el, 'tblPr');
-            foreach (self::child($tblPr, 'tblBorders')?->childNodes ?? [] as $edge) {
-                if ($edge instanceof DOMElement) {
-                    $out['borders'][match ($edge->localName) {
-                        'start' => 'left', 'end' => 'right', default => $edge->localName,
-                    }] = $edge;
+        foreach (array_reverse($todo) as $style) {
+            $out = $this->tableOver($out, $this->styles[$style]);
+            $this->tables[$this->styles[$style]['n']] = $out;
+        }
+
+        return $out;
+    }
+
+    /**
+     * One table style over what it is based on. Only the parts and edges Word
+     * has are kept, so an answer is no larger for what is under it.
+     *
+     * @param  array<string, mixed>  $out
+     * @param  array<string, mixed>  $style
+     * @return array<string, mixed>
+     */
+    private function tableOver(array $out, array $style): array
+    {
+        $el = $style['el'];
+        $out['id'] = 't' . $style['n'];
+        $out['p'] = array_replace($out['p'], $style['p']);
+        $out['r'] = array_replace($out['r'], $style['r']);
+        $out['shd'] = self::fill(self::child($el, 'tcPr')) ?? $out['shd'];
+        $tblPr = self::child($el, 'tblPr');
+        foreach (self::child($tblPr, 'tblBorders')?->childNodes ?? [] as $edge) {
+            if ($edge instanceof DOMElement) {
+                $side = ['start' => 'left', 'end' => 'right'][$edge->localName] ?? $edge->localName;
+                if (in_array($side, [...self::EDGES, 'insideH', 'insideV'], true)) {
+                    $out['borders'][$side] = $edge;
                 }
             }
-            $out['margins'] = array_replace($out['margins'], self::margins(self::child($tblPr, 'tblCellMar')));
-            $band = self::number(self::val($tblPr, 'tblStyleRowBandSize'));
-            $out['band'] = $band !== null ? max(1, $band) : $out['band'];
-            foreach ($el->childNodes as $node) {
-                if (!$node instanceof DOMElement || $node->localName !== 'tblStylePr' || ($type = self::attr($node, 'type')) === null) {
-                    continue;
-                }
+        }
+        $out['margins'] = array_replace($out['margins'], self::margins(self::child($tblPr, 'tblCellMar')));
+        $band = self::number(self::val($tblPr, 'tblStyleRowBandSize'));
+        $out['band'] = $band !== null ? max(1, $band) : $out['band'];
+        foreach ($el->childNodes as $node) {
+            if (!$node instanceof DOMElement || $node->localName !== 'tblStylePr' || ($type = self::attr($node, 'type')) === null) {
+                continue;
+            }
+            $tcPr = self::child($node, 'tcPr');
+            $out['lines'] = $out['lines'] || self::child($tcPr, 'tcBorders') !== null;
+            if (in_array($type, self::PARTS, true)) {
                 $was = $out['regions'][$type] ?? ['p' => [], 'r' => [], 'shd' => null];
-                $tcPr = self::child($node, 'tcPr');
                 $out['regions'][$type] = [
                     'p' => array_replace($was['p'], self::pPr(self::child($node, 'pPr'))),
                     'r' => array_replace($was['r'], $this->rPr(self::child($node, 'rPr'))),
                     'shd' => self::fill($tcPr) ?? $was['shd'],
                 ];
-                $out['lines'] = $out['lines'] || self::child($tcPr, 'tcBorders') !== null;
             }
         }
 
-        return $this->tables[$id] = $out;
+        return $out;
     }
 
     /**
@@ -293,7 +337,7 @@ final class StyleSheet
                     $theme = self::attr($node, 'asciiTheme');
                     $face = $theme !== null ? $this->theme[str_starts_with($theme, 'major') ? 'major' : 'minor'] : null;
                     $face ??= self::attr($node, 'ascii');
-                    if ($face !== null && $face !== '' && mb_strlen($face, 'UTF-8') <= self::MAX_FONT) {
+                    if ($face !== null && $face !== '' && strlen($face) <= 4 * self::MAX_FONT && mb_strlen($face, 'UTF-8') <= self::MAX_FONT) {
                         $out['font'] = $face;
                     }
 

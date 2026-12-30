@@ -81,6 +81,17 @@ it('writes a document without styles as it did before there were any', function 
     expect($parts['php'])->toBe([]);
 });
 
+it('holds a size to what the file can', function (): void {
+    $doc = ['defaultSize' => 1e300, 'blocks' => [['type' => 'paragraph', 'spaceAfter' => 1e300, 'lineHeight' => 1e300, 'runs' => [['text' => 'x', 'size' => 1e300]]]]];
+    $parts = Package::parts(Agent::toBytes($doc));
+
+    expect(Agent::validate($doc))->toBe([])
+        ->and($parts['word/styles.xml'])->toContain('<w:sz w:val="2147483647"/><w:szCs w:val="2147483647"/></w:rPr></w:rPrDefault>')
+        ->and(dsDefinitions($parts['word/styles.xml'])['Quote'])->not->toContain('w:sz')
+        ->and($parts['word/document.xml'])->toContain('<w:sz w:val="2147483647"/>')
+        ->and($parts['word/document.xml'])->toContain('<w:spacing w:after="2147483647" w:line="2147483647" w:lineRule="auto"/>');
+});
+
 it('writes styles into the definitions, and reads them back', function (array $case): void {
     $bytes = Agent::toBytes($case['doc']);
     $parts = Package::parts($bytes);
