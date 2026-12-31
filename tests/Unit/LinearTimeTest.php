@@ -86,8 +86,7 @@ function ltTableStyles(int $n, callable $part, string $first = ''): string
 }
 
 it('reads a document in the time its length takes, whatever its styles are', function (string $bytes): void {
-    // Deliberately large style controls opt into a larger trusted-input budget.
-    $doc = ltWithin(fn () => Agent::read($bytes, ['maxAttributes' => 5000, 'maxStyles' => 100_000]));
+    $doc = ltWithin(fn () => Agent::read($bytes, ['maxAttributes' => 5000]));
 
     expect(Agent::validate($doc))->toBe([])->and($doc['blocks'])->not->toBe([]);
 })->with([
@@ -113,5 +112,5 @@ it('writes onto a template in the time the two take together', function (): void
     $template = ltStyled(ltEach(20000, static fn (int $i): string => '<w:style w:type="paragraph" w:styleId="S' . $i . '"/>') . '<w:style w:type="paragraph" w:styleId="Heading1"/>', '<w:p/>');
     $doc = ['styles' => ['heading1' => ['size' => 20]], 'blocks' => array_fill(0, 30000, ['type' => 'heading', 'level' => 1, 'runs' => [['text' => 'x']]])];
 
-    expect(ltWithin(fn () => Agent::toBytes($doc, ['template' => $template, 'maxStyles' => 100_000])))->not->toBe('');
+    expect(ltWithin(fn () => Agent::toBytes($doc, ['template' => $template])))->not->toBe('');
 });

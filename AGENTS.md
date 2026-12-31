@@ -4,6 +4,42 @@ How an agent installs and uses this package in a consumer app. What the package
 is, is in [README.md](./README.md). Notes for working ON this repo's code are in
 [CONTRIBUTING.md](./CONTRIBUTING.md).
 
+## XML and model budgets
+
+Before constructing an XML tree, reads and template operations count the unique
+parts they read. All four limits are configurable positive integers:
+
+| Option | Default | What counts |
+| --- | ---: | --- |
+| `maxModelElements` | 400,000 | Model-bearing paragraphs, runs and cells outside style metadata (`p`, `r`, `tc`; also `h`, `span`, `table-cell`, `a` in ODT `content.xml`). This is an input count, not an exact returned-object count. |
+| `maxStructureElements` | 2,000,000 | All XML elements outside style metadata, including the model-bearing elements above. |
+| `maxStyles` | 100,000 | All elements in styles, numbering, font tables and themes, and in inline styles/automatic-styles scopes; not just style definitions. |
+| `maxTotalAttributes` | 2,500,000 | All attributes, including namespace declarations, in every part read. |
+
+These budgets overlap: a paragraph counts toward both the model-bearing and
+structure budgets. Cached parts count once; each archive starts new counts.
+Malformed markup is counted conservatively. The existing archive byte, per-tag,
+namespace, depth and repeated-output limits remain separate.
+
+Exceeding one raises `ArchiveRefused` with reason `archive_limit`; `limit`,
+`max` and `actual` identify the budget (the limit names are camelCase in all
+runtimes). Pass options to `read()`, `fromBytes()`, `toBytes()`, `write()`
+or `convertTemplate()` (also `layout()`).
+
+Lower **all four options** above for a server with less memory. Read large
+documents in a background job with an app-owned time and memory limit. Raise a
+named limit only for a document you trust and after measuring it. These counts
+are not a universal memory or time guarantee: strings, images, runtime and
+model shape still matter.
+
+A fresh 8.4.29 process on Windows reading a 6,200,374-byte
+DOCX near all four defaults measured **1,313,800,192 bytes private peak** and
+**1,282,138,112 bytes working-set peak** (decimal GB: 1.314 /
+1.282), in 25.249 seconds. This is one
+stress measurement, not a bound for every accepted file. A large document
+can still need substantially more RAM than its compressed size.
+
+
 ## Source selection belongs to the host
 
 For PHP's `read`, `fromBytes`, template conversion/styling and exchange, the app must pin `{"source":"bytes"}`
@@ -631,11 +667,8 @@ PNG's image data goes into the PDF unchanged. fine-print's
   256 attributes on one XML element, or 250 million namespace lookups
   (declarations in scope, added up over its elements and attributes); for a file
   you trust, raise the one `limit` names: `Agent::read($docx, ['maxAttributes' => 1000])`
-  or `['maxNamespaceLookups' => 1_000_000_000]`. Reads also count XML before
-  building trees: `maxStructureElements` defaults to 500,000, `maxStyles` to
-  5,000, and `maxTotalAttributes` to 250,000 across the parts read. These are
-  positive integer options too; raise them only for a trusted file that needs
-  them. The refusal's `limit`, `max` and `actual` identify the budget.
+  or `['maxNamespaceLookups' => 1_000_000_000]`. Reads also enforce the four configurable XML/model budgets
+  listed in the README; lower all four on a small server.
   `toBytes()`, `write()`,
   `layout()` and `convertTemplate($file, null, [...])` take them too.
   `catalog()`, `extract()` and `export()` do not: pass them the document you read.

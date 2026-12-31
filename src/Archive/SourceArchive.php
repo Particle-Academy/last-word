@@ -17,9 +17,10 @@ final class SourceArchive
         'maxAttributes' => 256,
         // The namespace declarations in scope, added up over the elements and attributes of a file.
         'maxNamespaceLookups' => 250_000_000,
-        'maxStructureElements' => 500_000,
-        'maxStyles' => 5_000,
-        'maxTotalAttributes' => 250_000,
+        'maxStructureElements' => 2_000_000,
+        'maxStyles' => 100_000,
+        'maxTotalAttributes' => 2_500_000,
+        'maxModelElements' => 400_000,
     ];
 
     private function __construct(

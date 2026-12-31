@@ -263,7 +263,7 @@ final class Agent
      *     checked as each image is registered.
      *
      * @param  array<string, mixed>  $doc
-     * @param  array{tempDir?: ?string, template?: ?string, templateParts?: list<string>, templateFirstPageOnly?: bool, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int, images?: array<string, mixed>, imageLimits?: array<string, int>}  $options
+     * @param  array{tempDir?: ?string, template?: ?string, templateParts?: list<string>, templateFirstPageOnly?: bool, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int, maxModelElements?: int, images?: array<string, mixed>, imageLimits?: array<string, int>}  $options
      *
      * @throws SchemaException
      * @throws TemplateException
@@ -281,7 +281,7 @@ final class Agent
      * SchemaException on validation errors. Same options as {@see toBytes()}.
      *
      * @param  array<string, mixed>  $doc
-     * @param  array{tempDir?: ?string, template?: ?string, templateParts?: list<string>, templateFirstPageOnly?: bool, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int, images?: array<string, mixed>, imageLimits?: array<string, int>}  $options
+     * @param  array{tempDir?: ?string, template?: ?string, templateParts?: list<string>, templateFirstPageOnly?: bool, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int, maxModelElements?: int, images?: array<string, mixed>, imageLimits?: array<string, int>}  $options
      * @return array{path: string, bytes: int, blocks: int}
      *
      * @throws SchemaException
@@ -337,7 +337,7 @@ final class Agent
      */
     private static function xmlLimits(array $options): array
     {
-        $limits = array_filter(array_intersect_key($options, ['maxAttributes' => true, 'maxNamespaceLookups' => true, 'maxStructureElements' => true, 'maxStyles' => true, 'maxTotalAttributes' => true]), static fn (mixed $value): bool => $value !== null);
+        $limits = array_filter(array_intersect_key($options, ['maxAttributes' => true, 'maxNamespaceLookups' => true, 'maxStructureElements' => true, 'maxStyles' => true, 'maxTotalAttributes' => true, 'maxModelElements' => true]), static fn (mixed $value): bool => $value !== null);
         foreach ($limits as $name => $value) {
             if (! is_int($value) || $value < 1) {
                 throw new InvalidArgumentException("The option {$name} must be a whole number, 1 or more.");
@@ -377,7 +377,7 @@ final class Agent
      * (250,000,000): the namespace declarations in scope, added up over its elements and
      * attributes. A parser takes long over both.
      *
-     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int}  $options
+     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int, maxModelElements?: int}  $options
      *
      * @throws UnsupportedFormatException for bytes that are not one of those
      *   formats, naming what they are when that is knowable (`xls`, `pptx`, …)
@@ -523,7 +523,7 @@ final class Agent
     /**
      * Alias of {@see read()} for symmetry with {@see toBytes()}; same options.
      *
-     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int}  $options
+     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int, maxModelElements?: int}  $options
      * @return array<string, mixed>
      */
     public static function fromBytes(string $bytes, array $options = []): array
@@ -543,7 +543,7 @@ final class Agent
      *
      * Macro-enabled packages (.dotm, .docm) are refused, never converted.
      *
-     * @param  array{maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int}  $options  as for {@see read()}
+     * @param  array{maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int, maxModelElements?: int}  $options  as for {@see read()}
      *
      * @throws \LastWord\Exceptions\OfficeTemplateRefused
      * @throws \LastWord\Exceptions\ArchiveRefused
@@ -1145,7 +1145,7 @@ final class Agent
      * height. PHP-first: the Node and Python packages do not have it yet.
      *
      * @param  array<string, mixed>  $doc
-     * @param  array{tempDir?: ?string, template?: ?string, templateParts?: list<string>, templateFirstPageOnly?: bool, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int, images?: array<string, mixed>, imageLimits?: array<string, int>}  $options
+     * @param  array{tempDir?: ?string, template?: ?string, templateParts?: list<string>, templateFirstPageOnly?: bool, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int, maxModelElements?: int, images?: array<string, mixed>, imageLimits?: array<string, int>}  $options
      * @return array{pages: int, pageStarts: list<int|null>, pageList: list<array<string, mixed>>, page: array{size: string, width: float, height: float}, font: string, approximate: list<string>}
      *
      * @throws SchemaException

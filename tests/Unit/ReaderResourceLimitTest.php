@@ -109,15 +109,15 @@ it('validates every new public budget before reading', function (string $name, m
 ]);
 
 it('enforces the measured default structure budget', function (): void {
-    $bytes = resource_limit_zip(['part.xml' => '<r>'.str_repeat('<p/>', 500000).'</r>']);
+    $bytes = resource_limit_zip(['part.xml' => '<r>'.str_repeat('<q/>', 2000000).'</r>']);
     expect(resource_limit_answer(static fn () => SourceArchive::open($bytes)->read('part.xml')))
-        ->toBe(['archive_limit', 'maxStructureElements', 500000, 500001]);
+        ->toBe(['archive_limit', 'maxStructureElements', 2000000, 2000001]);
 });
 
 it('enforces the measured default style budget', function (): void {
-    $bytes = resource_limit_zip(['word/styles.xml' => '<styles>'.str_repeat('<style/>', 5000).'</styles>']);
+    $bytes = resource_limit_zip(['word/styles.xml' => '<styles>'.str_repeat('<style/>', 100000).'</styles>']);
     expect(resource_limit_answer(static fn () => SourceArchive::open($bytes)->read('word/styles.xml')))
-        ->toBe(['archive_limit', 'maxStyles', 5000, 5001]);
+        ->toBe(['archive_limit', 'maxStyles', 100000, 100001]);
 });
 
 it('enforces the aggregate attribute default without exceeding any per element limit', function (): void {
@@ -125,9 +125,9 @@ it('enforces the aggregate attribute default without exceeding any per element l
     for ($i = 0; $i < 250; $i++) {
         $attrs .= ' a'.$i.'="1"';
     }
-    $xml = '<r one="1">'.str_repeat('<p'.$attrs.'/>', 1000).'</r>';
+    $xml = '<r one="1">'.str_repeat('<p'.$attrs.'/>', 10000).'</r>';
     expect(resource_limit_answer(static fn () => SourceArchive::open(resource_limit_zip(['part.xml' => $xml]))->read('part.xml')))
-        ->toBe(['archive_limit', 'maxTotalAttributes', 250000, 250001]);
+        ->toBe(['archive_limit', 'maxTotalAttributes', 2500000, 2500001]);
 });
 
 it('counts the shared resource regression table', function (array $case): void {
@@ -143,3 +143,27 @@ it('counts the shared resource regression table', function (array $case): void {
 
     return array_column(array_map(static fn (array $case): array => [$case['name'], [$case]], $cases), 1, 0);
 });
+
+it('honours a public model element budget without changing a trusted read', function (): void {
+    $bytes = Agent::toBytes(['blocks' => [['type' => 'paragraph', 'runs' => [['text' => 'Example']]]]]);
+    expect(resource_limit_answer(static fn () => Agent::read($bytes, ['maxModelElements' => 1])))
+        ->toBe(['archive_limit', 'maxModelElements', 1, 2]);
+    expect(Agent::read($bytes, ['maxModelElements' => 10000]))->toBe(Agent::read($bytes));
+});
+
+it('validates the public model element budget', function (): void {
+    expect(static fn () => Agent::read(Agent::toBytes(['blocks' => []]), ['maxModelElements' => false]))
+        ->toThrow(InvalidArgumentException::class, 'The option maxModelElements must be a whole number, 1 or more.');
+});
+
+it('enforces the measured default model element budget', function (): void {
+    $xml = '<root>'.str_repeat('<p/>', 400001).'</root>';
+    expect(resource_limit_answer(static fn () => SourceArchive::open(resource_limit_zip(['part.xml' => $xml]))->read('part.xml')))
+        ->toBe(['archive_limit', 'maxModelElements', 400000, 400001]);
+});
+
+it('forwards the public style and aggregate attribute budgets', function (string $name): void {
+    $bytes = Agent::toBytes(['blocks' => [['type' => 'paragraph', 'runs' => [['text' => 'Example']]]]]);
+    expect(resource_limit_answer(static fn () => Agent::read($bytes, [$name => 1])))
+        ->toBe(['archive_limit', $name, 1, 2]);
+})->with(['maxStyles', 'maxTotalAttributes']);

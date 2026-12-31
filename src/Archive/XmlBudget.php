@@ -15,11 +15,14 @@ final class XmlBudget
 
     private int $attributes = 0;
 
+    private int $models = 0;
+
     public function __construct(private readonly array $limits) {}
 
     public function check(string $xml, string $part): void
     {
         $styleFile = preg_match('~(?:^|/)(?:(?:styles|fontTable|numbering|theme[^/]*)\.xml$|theme/[^/]+\.xml$)~i', $part) === 1;
+        $odfPart = basename($part) === 'content.xml';
         $text = self::markup($xml);
         if ($text === null) {
             // TagLimit already refuses large inputs in an unknown encoding.
@@ -66,7 +69,7 @@ final class XmlBudget
                 } elseif (array_pop($stack) !== $name) {
                     $certain = false;
                 }
-                if ($styleDepth !== null && count($stack) + $overflow <= $styleDepth) {
+                if ($styleDepth !== null && count($stack) + $overflow <= $styleDepth && $certain) {
                     $styleDepth = null;
                 }
                 $at = $from;
@@ -89,7 +92,9 @@ final class XmlBudget
             $name = substr($text, $from, $size);
             $local = substr($name, (int) (strrpos($name, ':') === false ? 0 : strrpos($name, ':') + 1));
             $ownStyle = in_array($local, ['styles', 'automatic-styles'], true);
-            $this->element($styleFile || $styleDepth !== null || $ownStyle);
+            $model = in_array($local, ['p', 'r', 'tc'], true)
+                || ($odfPart && in_array($local, ['h', 'span', 'table-cell', 'a'], true));
+            $this->element($styleFile || $styleDepth !== null || $ownStyle, $model);
             $cursor = $from + $size;
             $closed = $empty = false;
             while ($cursor < $length) {
@@ -155,12 +160,15 @@ final class XmlBudget
         }
     }
 
-    private function element(bool $style): void
+    private function element(bool $style, bool $model = true): void
     {
         if ($style) {
             $this->over('maxStyles', ++$this->styles);
         } else {
             $this->over('maxStructureElements', ++$this->structure);
+            if ($model) {
+                $this->over('maxModelElements', ++$this->models);
+            }
         }
     }
 

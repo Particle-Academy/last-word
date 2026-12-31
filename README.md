@@ -46,20 +46,41 @@ command `template:convert`, call `convertTemplate()`. Templates wrap the refusal
 `TemplateException` (`getPrevious()` retains the cause). Local document/template file input is bounded to 64 MiB too. Archive
 checks do not promise support for every document XML construct.
 
-Before building XML trees, a read also bounds structure and style metadata across
-the parts it reads. The defaults are `maxStructureElements: 500_000`,
-`maxStyles: 5_000` and `maxTotalAttributes: 250_000`. Structure counts XML elements
-outside style metadata; styles, numbering, font tables and themes have the separate
-style budget. Namespace declarations count as attributes. Counts are conservative
-when malformed markup cannot be interpreted safely.
+### XML and model budgets
 
-For a document you trust, pass another positive integer through `read()`,
-`fromBytes()`, template options, `layout()` or `convertTemplate()`, for example:
-`Agent::read($contents, ['source' => 'bytes', 'maxStructureElements' => 1_000_000])`.
-A refusal uses the existing `ArchiveRefused` with reason `archive_limit`, and its
-`limit`, `max` and `actual` identify the budget to change. Each read starts a new
-budget; reading a cached part twice does not count its stored XML twice. Repeated
-content in the returned model still has its existing separate budget.
+Before constructing an XML tree, reads and template operations count the unique
+parts they read. All four limits are configurable positive integers:
+
+| Option | Default | What counts |
+| --- | ---: | --- |
+| `maxModelElements` | 400,000 | Model-bearing paragraphs, runs and cells outside style metadata (`p`, `r`, `tc`; also `h`, `span`, `table-cell`, `a` in ODT `content.xml`). This is an input count, not an exact returned-object count. |
+| `maxStructureElements` | 2,000,000 | All XML elements outside style metadata, including the model-bearing elements above. |
+| `maxStyles` | 100,000 | All elements in styles, numbering, font tables and themes, and in inline styles/automatic-styles scopes; not just style definitions. |
+| `maxTotalAttributes` | 2,500,000 | All attributes, including namespace declarations, in every part read. |
+
+These budgets overlap: a paragraph counts toward both the model-bearing and
+structure budgets. Cached parts count once; each archive starts new counts.
+Malformed markup is counted conservatively. The existing archive byte, per-tag,
+namespace, depth and repeated-output limits remain separate.
+
+Exceeding one raises `ArchiveRefused` with reason `archive_limit`; `limit`,
+`max` and `actual` identify the budget (the limit names are camelCase in all
+runtimes). Pass options to `read()`, `fromBytes()`, `toBytes()`, `write()`
+or `convertTemplate()` (also `layout()`).
+
+Lower **all four options** above for a server with less memory. Read large
+documents in a background job with an app-owned time and memory limit. Raise a
+named limit only for a document you trust and after measuring it. These counts
+are not a universal memory or time guarantee: strings, images, runtime and
+model shape still matter.
+
+A fresh 8.4.29 process on Windows reading a 6,200,374-byte
+DOCX near all four defaults measured **1,313,800,192 bytes private peak** and
+**1,282,138,112 bytes working-set peak** (decimal GB: 1.314 /
+1.282), in 25.249 seconds. This is one
+stress measurement, not a bound for every accepted file. A large document
+can still need substantially more RAM than its compressed size.
+
 
 Sister project to [`holy-sheet`](https://github.com/Particle-Academy/holy-sheet)
 (XLSX) and [`dark-slide`](https://github.com/Particle-Academy/dark-slide)
