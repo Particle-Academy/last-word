@@ -2,12 +2,18 @@
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-31
+
 ### Security
 
-- For user-supplied contents, the app must select `source: "bytes"`; use `path`
-  only for a trusted local file. The explicit mode never falls back to the
-  other interpretation. Omitted source keeps local guessing, except scheme
-  URLs are never paths. Upgrade and pin the input mode at upload boundaries.
+- **An app can now say whether an input is contents or a file name.** `Agent::read()` takes either and guesses,
+  so contents that somebody sent, and that are really the name of a file, were read as that file. The new
+  option `source` ends the guess: `'bytes'` never looks at the disk, `'path'` opens a local file and fails when
+  it is not there. `convertTemplate()`, `catalog()`, `extract()`, `export()` and the template of `write()` and
+  `toBytes()` take it too.
+  **Consumer action:** pass `['source' => 'bytes']` wherever the contents come from an upload, a user or a
+  model: `Agent::read($contents, ['source' => 'bytes'])`. Nothing to do where you pass a file name of your own.
+- **An address such as `https://…` or `phar://…` is never opened as a file**, with or without the option.
 
 ## [0.24.0] - 2026-12-30
 
