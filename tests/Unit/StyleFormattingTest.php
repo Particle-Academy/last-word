@@ -66,6 +66,7 @@ it('writes it so that it reads the same again', function (array $case): void {
 
 it('keeps styled text through a tracked change, and gives it back when the change is rejected', function (): void {
     $styles = '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:spacing w:before="200"/></w:pPr><w:rPr><w:color w:val="AA0000"/><w:sz w:val="50"/></w:rPr></w:style>';
+    // These large controls keep testing the parser beyond its default style budget.
     $read = Agent::read(sfBytes(['styles' => $styles, 'body' => '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/>'
         . '<w:pPrChange w:id="1" w:author="A"><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:pPrChange></w:pPr>'
         . '<w:r><w:rPr><w:b/><w:sz w:val="20"/><w:rPrChange w:id="2" w:author="A"><w:rPr/></w:rPrChange></w:rPr><w:t>x</w:t></w:r></w:p>']), ['preserveTrackedChanges' => true]);
@@ -109,7 +110,8 @@ it('keeps a document that states nothing terse', function (): void {
 it('reads hostile styles in the time their length takes', function (string $styles): void {
     $body = '<w:p><w:pPr><w:pStyle w:val="S1"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>';
     $start = hrtime(true);
-    $read = Agent::read(sfBytes(['styles' => $styles, 'body' => str_repeat($body, 2000)]));
+    // These large controls keep testing the parser beyond its default style budget.
+    $read = Agent::read(sfBytes(['styles' => $styles, 'body' => str_repeat($body, 2000)]), ['maxStyles' => 100_000]);
 
     expect((hrtime(true) - $start) / 1e9)->toBeLessThan(10.0)
         ->and(Agent::validate($read))->toBe([])->and(strlen((string) json_encode($read)))->toBeLessThan(2_000_000);
