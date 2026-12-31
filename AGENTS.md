@@ -78,7 +78,7 @@ result back erases a person's pending tracked changes for good.
 The read result says when that happened, beside `meta` and `unrepresented`:
 
 ```php
-$read = LastWord\Agent::read($docx);
+$read = LastWord\Agent::read($docx, ['source' => 'bytes']);
 // ['present' => true, 'insertions' => 3, 'deletions' => 1, 'moves' => 1, 'formatChanges' => 2]
 if ($read['trackedChanges']['present'] ?? false) {
     // stop, or ask the person to accept or reject them in Word first
@@ -221,7 +221,7 @@ $doc = [
 writing it produces them again:
 
 ```php
-$read = LastWord\Agent::read($docx, ['preserveTrackedChanges' => true]);
+$read = LastWord\Agent::read($docx, ['source' => 'bytes', 'preserveTrackedChanges' => true]);
 $doc = [
     'blocks' => [
         ['type' => 'paragraph', 'runs' => [
@@ -522,7 +522,7 @@ The supported way to put a `.docx` letterhead on a PDF is this package plus
 `particle-academy/fine-print` (the PDF writer), through the shared document
 model:
 
-1. **Read the letterhead:** `$read = LastWord\Agent::read($docx);`
+1. **Read the letterhead:** `$read = LastWord\Agent::read($docx, ['source' => 'bytes']);`
 2. **Merge `$read['page']` into your document** (`size`, `margins`, `header`,
    `footer`, `firstHeader`, `firstFooter`). The document's own values win, the
    same rule as `templateParts`: `size`, `orientation` and each margin override

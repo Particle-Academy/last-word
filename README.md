@@ -584,7 +584,7 @@ Keep the current document as a real .docx and each older version as the ops
 that restore it:
 
 ```php
-$old = Agent::read($currentBytes);
+$old = Agent::read($currentBytes, ['source' => 'bytes']);
 $ops = Agent::diff($edited, $old);   // store these with the version
 
 Agent::reduce($edited, $ops);        // equals $old
