@@ -27,7 +27,7 @@ use ParticleAcademy\Conformance\Conformance;
  * exactly that difference. The implementation accepts both decodings; the
  * object one is the one that can tell the two apart, so it is the one tested.
  */
-const LWX_PINNED_SUITE_VERSION = '0.72.0';
+const LWX_PINNED_SUITE_VERSION = '0.76.0';
 
 /** The suites this package is named an implementation of, with a vacuity floor each. */
 const LWX_SUITES = [
@@ -212,19 +212,13 @@ function lwxLastWordConstraint(string $path): array
     return array_intersect_key($node, array_flip(['type', 'pattern', 'enum', 'minimum', 'maximum', 'exclusiveMinimum']));
 }
 
-/**
- * Properties last-word has that the pinned suite does not list yet, by definition.
- * The suite gains `styles` with the release that ships it; then this goes.
- */
-const LWX_AHEAD = ['document' => ['styles']];
-
 it('satisfies the last-word half of every doc-model/shared row', function (): void {
     $cases = Conformance::cases('doc-model/shared');
     $passed = 0;
     $failed = [];
     foreach ($cases as $case) {
         if ($case['fn'] === 'compare') {
-            $want = array_values(array_unique(array_merge($case['expected']['both'], $case['expected']['lastWordOnly'], LWX_AHEAD[$case['input']['def']] ?? [])));
+            $want = array_values(array_unique(array_merge($case['expected']['both'], $case['expected']['lastWordOnly'])));
             sort($want, SORT_STRING);
             $got = lwxLastWordFields($case['input']['def']);
         } else {
