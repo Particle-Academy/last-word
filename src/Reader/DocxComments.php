@@ -90,10 +90,14 @@ final class DocxComments
         $this->points = new SplObjectStorage();
     }
 
-    /** The document's comments, or null when it has no (readable) comments part. */
-    public static function load(SourceArchive $zip, ?string $relsXml): ?self
+    /**
+     * The document's comments, or null when it has no (readable) comments part.
+     *
+     * @param  list<array{id: string, type: string, target: string, external: bool}>  $relationships
+     */
+    public static function load(SourceArchive $zip, array $relationships): ?self
     {
-        $targets = self::targets($relsXml);
+        $targets = self::targets($relationships);
         if (!isset($targets['comments'])) {
             return null;
         }
@@ -483,23 +487,18 @@ final class DocxComments
     /**
      * The comments and commentsExtended parts the document's relationships name.
      *
+     * @param  list<array{id: string, type: string, target: string, external: bool}>  $relationships
      * @return array<string, string> kind => archive name
      */
-    private static function targets(?string $relsXml): array
+    private static function targets(array $relationships): array
     {
-        $dom = PartXml::textDom($relsXml);
-        if ($dom === null || $dom->documentElement === null) {
-            return [];
-        }
         $out = [];
-        foreach ($dom->documentElement->childNodes as $node) {
-            if (!($node instanceof DOMElement) || $node->localName !== 'Relationship'
-                || strcasecmp($node->getAttribute('TargetMode'), 'External') === 0) {
+        foreach ($relationships as ['type' => $type, 'target' => $target, 'external' => $external]) {
+            if ($external) {
                 continue;
             }
-            $type = $node->getAttribute('Type');
             $kind = str_ends_with($type, '/comments') ? 'comments' : (str_ends_with($type, '/commentsExtended') ? 'commentsExtended' : null);
-            $target = str_replace('\\', '/', $node->getAttribute('Target'));
+            $target = str_replace('\\', '/', $target);
             if ($kind === null || $target === '' || isset($out[$kind])) {
                 continue;
             }

@@ -9,7 +9,7 @@ use RuntimeException;
 /**
  * Structured refusal without echoing archive names or document content.
  *
- * One that names the limit it is over (`maxAttributes`) has it in `limit`, its value in `max`
+ * One that names the limit it is over (`maxAttributes`, `maxNamespaceLookups`) has it in `limit`, its value in `max`
  * and what the file needs in `actual`, so an app can tell what to raise. They are null for
  * every other refusal.
  */

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use LastWord\Agent;
 use LastWord\Archive\SourceArchive;
 use LastWord\Reader\DocxComments;
+use LastWord\Reader\DocxReader;
 use LastWord\Schema\Comments;
 use LastWord\Tests\Support\Package;
 
@@ -815,7 +816,7 @@ it('resolves a long chain of replies to its root in linear work, in either order
     // once. Walking every reply up to the root instead follows n(n-1)/2 links
     // (12.5 million here), which a timing bound on a fast machine cannot see.
     $zip = SourceArchive::open($bytes);
-    $part = DocxComments::load($zip, $zip->read('word/_rels/document.xml.rels'));
+    $part = DocxComments::load($zip, DocxReader::relationships($zip->read('word/_rels/document.xml.rels')));
     expect($part->threadSteps())->toBeLessThanOrEqual(2 * $n);
 })->with(['parents first' => [false], 'deepest first' => [true]]);
 

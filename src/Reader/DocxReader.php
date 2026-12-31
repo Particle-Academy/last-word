@@ -392,7 +392,7 @@ final class DocxReader
         private bool $refuseTrackedChanges = false,
         private bool $preserveTrackedChanges = false,
         private int $maxRepeatedBytes = self::MAX_REPEATED_BYTES,
-        private int $maxAttributes = SourceArchive::MAX_ATTRIBUTES,
+        private array $archiveLimits = [],
     ) {
     }
 
@@ -1742,25 +1742,26 @@ final class DocxReader
     /** Read only verified payloads; archive validation precedes XML parsing. */
     private function openArchive(string $bytes): string
     {
-        $zip = SourceArchive::open($bytes, ['maxAttributes' => $this->maxAttributes], $this->tempDir);
+        $zip = SourceArchive::open($bytes, $this->archiveLimits, $this->tempDir);
         $this->sourceKind = OfficeTemplate::kind($zip);
         $documentXml = $zip->read('word/document.xml');
         if ($documentXml === null) {
             throw new RuntimeException('No word/document.xml part — not a DOCX file.');
         }
         $relsXml = $zip->read('word/_rels/document.xml.rels');
-        $this->rels = $relsXml !== null ? $this->parseRels($relsXml) : [];
-        $this->loadFootnotes($zip, $relsXml);
-        $this->comments = DocxComments::load($zip, $relsXml);
+        $relationships = self::relationships($relsXml);
+        $this->rels = self::byId($relationships);
+        $this->loadFootnotes($zip, $relationships);
+        $this->comments = DocxComments::load($zip, $relationships);
         $numberingXml = $zip->read('word/numbering.xml');
         $this->levels = [];
         $this->numbering = $numberingXml !== null ? $this->parseNumbering($numberingXml) : [];
         $this->coreXml = $zip->read('docProps/core.xml');
-        $settingsTarget = $relsXml !== null ? $this->relTargetOfType($relsXml, 'settings') : null;
+        $settingsTarget = self::targetOfType($relationships, 'settings');
         $settingsXml = $settingsTarget !== null ? $zip->read('word/' . ltrim(str_replace('\\', '/', $settingsTarget), '/')) : null;
         $this->evenAndOddHeaders = $settingsXml !== null && $this->settingsEvenAndOdd($settingsXml);
         $this->stylesXml = $zip->read('word/styles.xml');
-        $themeTarget = $this->stylesXml !== null && $relsXml !== null ? $this->relTargetOfType($relsXml, 'theme') : null;
+        $themeTarget = $this->stylesXml !== null ? self::targetOfType($relationships, 'theme') : null;
         $this->themeXml = $themeTarget === null ? null
             : $zip->read(str_starts_with($themeTarget, '/') ? ltrim($themeTarget, '/') : 'word/' . str_replace('\\', '/', $themeTarget));
         $this->media = [];
@@ -1775,7 +1776,7 @@ final class DocxReader
             if (preg_match('#^word/_rels/((?:header|footer)\d*\.xml)\.rels$#', $name, $m) === 1) {
                 $xml = (string) $zip->read($name);
                 // A DOCTYPE leaves the part with no relationships, so nothing resolves.
-                $this->bandRels[$m[1]] = $this->parseRels($xml);
+                $this->bandRels[$m[1]] = self::byId(self::relationships($xml));
             }
             if (preg_match('#^word/charts/[^/]+\.xml$#', $name) === 1) {
                 $this->chartParts[substr($name, strlen('word/'))] = $zip->read($name);
@@ -2129,13 +2130,15 @@ final class DocxReader
      * own relationships. Sized by the archive's own limits, as document.xml is
      * (a long legal document's footnotes outgrow a header's 2 MiB cap); a part
      * declaring a DOCTYPE is not read, and its references then read as nothing.
+     *
+     * @param  list<array{id: string, type: string, target: string, external: bool}>  $relationships
      */
-    private function loadFootnotes(SourceArchive $zip, ?string $relsXml): void
+    private function loadFootnotes(SourceArchive $zip, array $relationships): void
     {
         $this->footnoteNodes = [];
         $this->footnoteRels = [];
         $this->footnotesDom = null;
-        $target = $relsXml !== null ? $this->relTargetOfType($relsXml, 'footnotes') : null;
+        $target = self::targetOfType($relationships, 'footnotes');
         if ($target === null) {
             return;
         }
@@ -2163,23 +2166,19 @@ final class DocxReader
         $this->footnotesDom = $dom;
 
         $relsName = 'word/_rels/' . basename($name) . '.rels';
-        $partRels = $zip->read($relsName);
-        $this->footnoteRels = $partRels !== null ? $this->parseRels($partRels) : [];
+        $this->footnoteRels = self::byId(self::relationships($zip->read($relsName)));
     }
 
-    /** The target of the first relationship whose type ends `/{$type}`, or null. */
-    private function relTargetOfType(string $relsXml, string $type): ?string
+    /**
+     * The target of the first relationship whose type ends `/{$type}`, or null.
+     *
+     * @param  list<array{id: string, type: string, target: string, external: bool}>  $relationships
+     */
+    private static function targetOfType(array $relationships, string $type): ?string
     {
-        $dom = PartXml::textDom($relsXml);
-        if ($dom === null || $dom->documentElement === null) {
-            return null;
-        }
-        foreach ($dom->documentElement->childNodes as $node) {
-            if ($node instanceof DOMElement && $node->localName === 'Relationship'
-                && str_ends_with($node->getAttribute('Type'), '/' . $type)
-                && strcasecmp($node->getAttribute('TargetMode'), 'External') !== 0
-                && $node->getAttribute('Target') !== '') {
-                return $node->getAttribute('Target');
+        foreach ($relationships as $relationship) {
+            if (str_ends_with($relationship['type'], '/' . $type) && ! $relationship['external'] && $relationship['target'] !== '') {
+                return $relationship['target'];
             }
         }
 
@@ -2421,9 +2420,11 @@ final class DocxReader
     }
 
     /**
-     * @return array<string, array{target: string, external: bool}>
+     * The relationships a `.rels` part lists, in its order: parsed once, whatever is looked up in them.
+     *
+     * @return list<array{id: string, type: string, target: string, external: bool}>
      */
-    private function parseRels(string $xml): array
+    public static function relationships(?string $xml): array
     {
         $dom = PartXml::textDom($xml);
         if ($dom === null || $dom->documentElement === null) {
@@ -2433,13 +2434,28 @@ final class DocxReader
         $rels = [];
         foreach ($dom->documentElement->childNodes as $node) {
             if ($node instanceof DOMElement && $node->localName === 'Relationship') {
-                $id = $node->getAttribute('Id');
-                if ($id !== '') {
-                    $rels[$id] = [
-                        'target' => $node->getAttribute('Target'),
-                        'external' => strcasecmp($node->getAttribute('TargetMode'), 'External') === 0,
-                    ];
-                }
+                $rels[] = [
+                    'id' => $node->getAttribute('Id'),
+                    'type' => $node->getAttribute('Type'),
+                    'target' => $node->getAttribute('Target'),
+                    'external' => strcasecmp($node->getAttribute('TargetMode'), 'External') === 0,
+                ];
+            }
+        }
+
+        return $rels;
+    }
+
+    /**
+     * @param  list<array{id: string, type: string, target: string, external: bool}>  $relationships
+     * @return array<string, array{target: string, external: bool}>
+     */
+    private static function byId(array $relationships): array
+    {
+        $rels = [];
+        foreach ($relationships as $relationship) {
+            if ($relationship['id'] !== '') {
+                $rels[$relationship['id']] = ['target' => $relationship['target'], 'external' => $relationship['external']];
             }
         }
 

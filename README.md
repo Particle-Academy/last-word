@@ -23,12 +23,18 @@ emitted by an agent works verbatim on either backend.
 ## Why
 
 DOCX, ODT and template archives enforce limits of 64 MiB input/part, 256 MiB
-expanded data, 16,384 members, 1000:1 expansion and 256 attributes on one XML
-element. Corrupt, duplicate, unsafe or unsupported entries raise
-`LastWord\Exceptions\ArchiveRefused` with a constant `reason`. The option `maxAttributes`
-raises the last of them: `Agent::read($file, ['maxAttributes' => 1000])`; `toBytes()`,
-`write()`, `layout()` and `convertTemplate()` take it too. Templates wrap it in `TemplateException` (`getPrevious()` retains the
-cause). Local document/template file input is bounded to 64 MiB too. Archive
+expanded data, 16,384 members, 1000:1 expansion, 256 attributes on one XML
+element and 250 million namespace lookups (the namespace declarations in scope,
+added up over the elements and attributes of a file; files from Office and
+LibreOffice take a few for each byte of XML at most). Corrupt, duplicate, unsafe
+or unsupported entries raise `LastWord\Exceptions\ArchiveRefused` with a constant
+`reason`. The options `maxAttributes` and `maxNamespaceLookups` raise the last two
+for a file you trust: `Agent::read($file, ['maxAttributes' => 1000])`; `toBytes()`,
+`write()`, `layout()` and `convertTemplate()` take them too. `catalog()`, `extract()`
+and `export()` do not: read the file first and pass on the document,
+`Agent::catalog(Agent::read($file, ['maxAttributes' => 1000]))`. In place of the
+command `template:convert`, call `convertTemplate()`. Templates wrap the refusal in
+`TemplateException` (`getPrevious()` retains the cause). Local document/template file input is bounded to 64 MiB too. Archive
 checks do not promise support for every document XML construct.
 
 Sister project to [`holy-sheet`](https://github.com/Particle-Academy/holy-sheet)

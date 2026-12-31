@@ -72,7 +72,7 @@ final class OdtReader
     /** @var array<string, DOMElement> list styles from content.xml and styles.xml, by name */
     private array $listStyles = [];
 
-    public function __construct(private readonly int $maxAttributes = SourceArchive::MAX_ATTRIBUTES) {}
+    public function __construct(private readonly array $archiveLimits = []) {}
 
     /** @return array<string,mixed> */
     public function read(string $bytes): array
@@ -112,7 +112,7 @@ final class OdtReader
     /** @return array<string, string> */
     private function parts(string $bytes): array
     {
-        $zip = SourceArchive::open($bytes, ['maxPartBytes' => self::MAX_PART_BYTES, 'maxAttributes' => $this->maxAttributes]);
+        $zip = SourceArchive::open($bytes, ['maxPartBytes' => self::MAX_PART_BYTES] + $this->archiveLimits);
         $this->sourceKind = OfficeTemplate::kind($zip);
         $parts = [];
         foreach (['content.xml', 'styles.xml', 'meta.xml'] as $name) {

@@ -90,11 +90,11 @@ final class DocxTemplate
      *
      * @throws TemplateException
      */
-    public static function open(string $pathOrBytes, mixed $parts = self::DEFAULT_PARTS, bool $firstPageOnly = false, int $maxAttributes = SourceArchive::MAX_ATTRIBUTES): self
+    public static function open(string $pathOrBytes, mixed $parts = self::DEFAULT_PARTS, bool $firstPageOnly = false, array $archiveLimits = []): self
     {
         $parts = self::parts($parts);
         try {
-            return self::from(SourceArchive::open(self::bytesOf($pathOrBytes), ['maxAttributes' => $maxAttributes]), $parts, $firstPageOnly);
+            return self::from(SourceArchive::open(self::bytesOf($pathOrBytes), $archiveLimits), $parts, $firstPageOnly);
         } catch (ArchiveRefused $error) {
             throw new TemplateException($error->limit === null
                 ? 'The template is not a readable .dotx/.docx package within the archive limits.'

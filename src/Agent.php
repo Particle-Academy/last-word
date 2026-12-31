@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace LastWord;
 
 use InvalidArgumentException;
-use LastWord\Archive\SourceArchive;
 use LastWord\Exceptions\ImageRefused;
 use LastWord\Exceptions\SchemaException;
 use LastWord\Exchange\Content;
@@ -264,7 +263,7 @@ final class Agent
      *     checked as each image is registered.
      *
      * @param  array<string, mixed>  $doc
-     * @param  array{tempDir?: ?string, template?: ?string, templateParts?: list<string>, templateFirstPageOnly?: bool, maxAttributes?: int, images?: array<string, mixed>, imageLimits?: array<string, int>}  $options
+     * @param  array{tempDir?: ?string, template?: ?string, templateParts?: list<string>, templateFirstPageOnly?: bool, maxAttributes?: int, maxNamespaceLookups?: int, images?: array<string, mixed>, imageLimits?: array<string, int>}  $options
      *
      * @throws SchemaException
      * @throws TemplateException
@@ -282,7 +281,7 @@ final class Agent
      * SchemaException on validation errors. Same options as {@see toBytes()}.
      *
      * @param  array<string, mixed>  $doc
-     * @param  array{tempDir?: ?string, template?: ?string, templateParts?: list<string>, templateFirstPageOnly?: bool, maxAttributes?: int, images?: array<string, mixed>, imageLimits?: array<string, int>}  $options
+     * @param  array{tempDir?: ?string, template?: ?string, templateParts?: list<string>, templateFirstPageOnly?: bool, maxAttributes?: int, maxNamespaceLookups?: int, images?: array<string, mixed>, imageLimits?: array<string, int>}  $options
      * @return array{path: string, bytes: int, blocks: int}
      *
      * @throws SchemaException
@@ -324,22 +323,25 @@ final class Agent
             throw new TemplateException('templateFirstPageOnly must be true or false.');
         }
 
-        return DocxTemplate::open($template, $options['templateParts'] ?? DocxTemplate::DEFAULT_PARTS, $firstPageOnly, self::maxAttributes($options));
+        return DocxTemplate::open($template, $options['templateParts'] ?? DocxTemplate::DEFAULT_PARTS, $firstPageOnly, self::xmlLimits($options));
     }
 
     /**
-     * The `maxAttributes` option: the most attributes one XML element of a package may have.
+     * The options that limit the XML of a package, those that are given.
      *
      * @param  array<string, mixed>  $options
+     * @return array<string, int>
      */
-    private static function maxAttributes(array $options): int
+    private static function xmlLimits(array $options): array
     {
-        $max = $options['maxAttributes'] ?? SourceArchive::MAX_ATTRIBUTES;
-        if (! is_int($max) || $max < 1) {
-            throw new InvalidArgumentException('The option maxAttributes must be a whole number, 1 or more.');
+        $limits = array_filter(array_intersect_key($options, ['maxAttributes' => true, 'maxNamespaceLookups' => true]), static fn (mixed $value): bool => $value !== null);
+        foreach ($limits as $name => $value) {
+            if (! is_int($value) || $value < 1) {
+                throw new InvalidArgumentException("The option {$name} must be a whole number, 1 or more.");
+            }
         }
 
-        return $max;
+        return $limits;
     }
 
     /**
@@ -368,18 +370,20 @@ final class Agent
      * they are left out and counted in `unrepresented`.
      *
      * A .docx or .odt with more than `maxAttributes` attributes (256 by default) on one XML
-     * element is refused: a parser takes time that grows with the square of their number.
+     * element is refused, and so is one with more than `maxNamespaceLookups` namespace lookups
+     * (250,000,000): the namespace declarations in scope, added up over its elements and
+     * attributes. A parser takes long over both.
      *
-     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int, maxAttributes?: int}  $options
+     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int, maxAttributes?: int, maxNamespaceLookups?: int}  $options
      *
      * @throws UnsupportedFormatException for bytes that are not one of those
      *   formats, naming what they are when that is knowable (`xls`, `pptx`, …)
      * @throws TrackedChangesRefused for a .docx holding revisions, with
      *   `refuseTrackedChanges`
-     * @throws InvalidArgumentException when an option has the wrong type, `maxRepeatedBytes` or
-     *   `maxAttributes` is below 1, or both tracked-change options are true
+     * @throws InvalidArgumentException when an option has the wrong type, `maxRepeatedBytes`,
+     *   `maxAttributes` or `maxNamespaceLookups` is below 1, or both tracked-change options are true
      * @throws \LastWord\Exceptions\ArchiveRefused for a package past a limit; `limit` says which, for
-     *   `maxAttributes`
+     *   `maxAttributes` and `maxNamespaceLookups`
      * @throws \RuntimeException for a file in a supported format that is damaged
      *
      * @return array<string, mixed>
@@ -398,15 +402,15 @@ final class Agent
         if (! is_int($repeated) || $repeated < 1) {
             throw new InvalidArgumentException('The read option maxRepeatedBytes must be a whole number of bytes, 1 or more.');
         }
-        $attributes = self::maxAttributes($options);
+        $limits = self::xmlLimits($options);
         if ($refuse && $preserve) {
             throw new InvalidArgumentException('The read options refuseTrackedChanges and preserveTrackedChanges cannot both be true: one refuses revisions, the other keeps them.');
         }
         $bytes = self::bytesFrom($bytesOrPath);
 
         return self::withinNesting(self::withoutDanglingLinks(match ($format = Format::detect($bytes)) {
-            Format::DOCX => (new DocxReader(refuseTrackedChanges: $refuse, preserveTrackedChanges: $preserve, maxRepeatedBytes: $repeated, maxAttributes: $attributes))->read($bytes),
-            Format::ODT => (new OdtReader($attributes))->read($bytes),
+            Format::DOCX => (new DocxReader(refuseTrackedChanges: $refuse, preserveTrackedChanges: $preserve, maxRepeatedBytes: $repeated, archiveLimits: $limits))->read($bytes),
+            Format::ODT => (new OdtReader($limits))->read($bytes),
             Format::RTF => (new RtfReader())->read($bytes),
             // A compound file: DocReader reads a Word document and names anything
             // else (.xls, .ppt, .msg) itself, because only the container knows.
@@ -525,7 +529,7 @@ final class Agent
     /**
      * Alias of {@see read()} for symmetry with {@see toBytes()}; same options.
      *
-     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int, maxAttributes?: int}  $options
+     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int, maxAttributes?: int, maxNamespaceLookups?: int}  $options
      * @return array<string, mixed>
      */
     public static function fromBytes(string $bytes, array $options = []): array
@@ -545,7 +549,7 @@ final class Agent
      *
      * Macro-enabled packages (.dotm, .docm) are refused, never converted.
      *
-     * @param  array{maxAttributes?: int}  $options  the most attributes one XML element may have, 256 by default
+     * @param  array{maxAttributes?: int, maxNamespaceLookups?: int}  $options  as for {@see read()}
      *
      * @throws \LastWord\Exceptions\OfficeTemplateRefused
      * @throws \LastWord\Exceptions\ArchiveRefused
@@ -563,7 +567,7 @@ final class Agent
             );
         }
 
-        return \LastWord\Archive\OfficeTemplate::convert($bytes, $to, self::maxAttributes($options));
+        return \LastWord\Archive\OfficeTemplate::convert($bytes, $to, self::xmlLimits($options));
     }
 
     /**
@@ -1147,7 +1151,7 @@ final class Agent
      * height. PHP-first: the Node and Python packages do not have it yet.
      *
      * @param  array<string, mixed>  $doc
-     * @param  array{tempDir?: ?string, template?: ?string, templateParts?: list<string>, templateFirstPageOnly?: bool, maxAttributes?: int, images?: array<string, mixed>, imageLimits?: array<string, int>}  $options
+     * @param  array{tempDir?: ?string, template?: ?string, templateParts?: list<string>, templateFirstPageOnly?: bool, maxAttributes?: int, maxNamespaceLookups?: int, images?: array<string, mixed>, imageLimits?: array<string, int>}  $options
      * @return array{pages: int, pageStarts: list<int|null>, pageList: list<array<string, mixed>>, page: array{size: string, width: float, height: float}, font: string, approximate: list<string>}
      *
      * @throws SchemaException
@@ -1156,7 +1160,7 @@ final class Agent
     public static function layout(array $doc, array $options = []): array
     {
         $doc = (($options['template'] ?? null) !== null && ($options['template'] ?? null) !== '')
-            ? self::read(self::toBytes($doc, $options), array_intersect_key($options, ['maxAttributes' => true]))
+            ? self::read(self::toBytes($doc, $options), self::xmlLimits($options))
             : self::writable($doc, $options);
 
         return PageLayout::of($doc);

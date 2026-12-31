@@ -111,12 +111,11 @@ final class OfficeTemplate
      * @throws OfficeTemplateRefused
      * @throws \LastWord\Exceptions\ArchiveRefused through the archive guard
      */
-    public static function convert(string $bytes, ?string $to = null, int $maxAttributes = SourceArchive::MAX_ATTRIBUTES): string
+    public static function convert(string $bytes, ?string $to = null, array $limits = []): string
     {
         if ($to !== null && $to !== self::DOCUMENT && $to !== self::TEMPLATE) {
             throw new OfficeTemplateRefused('bad_target');
         }
-        $limits = ['maxAttributes' => $maxAttributes];
         $zip = SourceArchive::open($bytes, $limits);
         $kind = self::kind($zip);
         $to ??= $kind === self::TEMPLATE ? self::DOCUMENT : self::TEMPLATE;
