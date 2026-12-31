@@ -41,15 +41,16 @@ final class Exporter
      *
      * @throws InputRefused
      */
-    public static function load(string|array $input): array
+    public static function load(string|array $input, array $options = []): array
     {
+        \LastWord\Helpers\InputSource::mode($options);
         if (is_array($input)) {
             return ['doc' => $input, 'kind' => null, 'sourceKind' => 'model'];
         }
         try {
-            $bytes = ! str_contains($input, "\0") && strlen($input) <= 4096 && is_file($input) ? FileInput::read($input) : $input;
+            $bytes = \LastWord\Helpers\InputSource::isPath($input, $options) ? FileInput::read($input) : $input;
             $kind = Format::detect($bytes);
-            $doc = Agent::read($bytes);
+            $doc = Agent::read($bytes, ['source' => 'bytes']);
         } catch (ArchiveRefused $e) {
             throw new InputRefused($e->reason, $e);
         } catch (OfficeTemplateRefused $e) {
@@ -134,9 +135,11 @@ final class Exporter
      */
     public static function extract(string|array $input, mixed $selector, array $options): array
     {
+        $sourceOptions = $options;
+        $options = \LastWord\Helpers\InputSource::without($options);
         ToPortable::options($options); // bad options throw, whatever the input
         try {
-            $loaded = self::load($input);
+            $loaded = self::load($input, $sourceOptions);
         } catch (InputRefused $e) {
             return ['ok' => false, 'refused' => ['reason' => $e->reason]];
         }
@@ -165,6 +168,8 @@ final class Exporter
      */
     public static function export(string|array $input, string $target, ?array $options, ?ExportPolicy $policy): array
     {
+        $sourceOptions = $options ?? [];
+        $options = $options === null ? null : \LastWord\Helpers\InputSource::without($options);
         ExportPolicy::assertOptions($options);
         $options ??= [];
         $env = self::environment();
@@ -179,7 +184,7 @@ final class Exporter
         }
 
         try {
-            $loaded = self::load($input);
+            $loaded = self::load($input, $sourceOptions);
         } catch (InputRefused $e) {
             return self::refusal(ExportPolicy::check(self::READER, $target, $policy, $env, $e->reason)['refused']);
         }

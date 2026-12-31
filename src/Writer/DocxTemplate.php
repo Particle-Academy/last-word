@@ -92,9 +92,11 @@ final class DocxTemplate
      */
     public static function open(string $pathOrBytes, mixed $parts = self::DEFAULT_PARTS, bool $firstPageOnly = false, array $archiveLimits = []): self
     {
+        $sourceOptions = $archiveLimits;
+        $archiveLimits = \LastWord\Helpers\InputSource::without($archiveLimits);
         $parts = self::parts($parts);
         try {
-            return self::from(SourceArchive::open(self::bytesOf($pathOrBytes), $archiveLimits), $parts, $firstPageOnly);
+            return self::from(SourceArchive::open(self::bytesOf($pathOrBytes, $sourceOptions), $archiveLimits), $parts, $firstPageOnly);
         } catch (ArchiveRefused $error) {
             throw new TemplateException($error->limit === null
                 ? 'The template is not a readable .dotx/.docx package within the archive limits.'
@@ -259,16 +261,22 @@ final class DocxTemplate
     }
 
     /** @throws TemplateException */
-    private static function bytesOf(string $pathOrBytes): string
+    private static function bytesOf(string $pathOrBytes, array $options = []): string
     {
         // A zip's local file header. Anything starting with it is already the
         // package; anything else is treated as a path, which keeps a caller from
         // having to say which of the two they are passing.
-        if (str_starts_with($pathOrBytes, "PK\x03\x04")) {
+        $mode = \LastWord\Helpers\InputSource::mode($options);
+        if ($mode === 'bytes' || ($mode === null && str_starts_with($pathOrBytes, "PK\x03\x04"))) {
             return $pathOrBytes;
         }
 
-        if (! is_file($pathOrBytes)) {
+        try {
+            $isPath = \LastWord\Helpers\InputSource::isPath($pathOrBytes, $options);
+        } catch (\RuntimeException $error) {
+            throw new TemplateException('The template source path could not be read.', 0, $error);
+        }
+        if (! $isPath) {
             throw new TemplateException(
                 'The template is neither a .dotx/.docx package nor a readable file path.',
             );

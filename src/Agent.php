@@ -308,7 +308,10 @@ final class Agent
     {
         $template = $options['template'] ?? null;
 
-        if ($template === null || $template === '') {
+        \LastWord\Helpers\InputSource::mode($options);
+        if ($template === null) return null;
+        if ($template === '') {
+            if (array_key_exists('source', $options)) throw new TemplateException('The template source is empty.');
             return null;
         }
 
@@ -323,7 +326,7 @@ final class Agent
             throw new TemplateException('templateFirstPageOnly must be true or false.');
         }
 
-        return DocxTemplate::open($template, $options['templateParts'] ?? DocxTemplate::DEFAULT_PARTS, $firstPageOnly, self::xmlLimits($options));
+        return DocxTemplate::open($template, $options['templateParts'] ?? DocxTemplate::DEFAULT_PARTS, $firstPageOnly, self::xmlLimits($options) + array_intersect_key($options, ['source' => true]));
     }
 
     /**
@@ -406,7 +409,7 @@ final class Agent
         if ($refuse && $preserve) {
             throw new InvalidArgumentException('The read options refuseTrackedChanges and preserveTrackedChanges cannot both be true: one refuses revisions, the other keeps them.');
         }
-        $bytes = self::bytesFrom($bytesOrPath);
+        $bytes = self::bytesFrom($bytesOrPath, $options);
 
         return self::withinNesting(self::withoutDanglingLinks(match ($format = Format::detect($bytes)) {
             Format::DOCX => (new DocxReader(refuseTrackedChanges: $refuse, preserveTrackedChanges: $preserve, maxRepeatedBytes: $repeated, archiveLimits: $limits))->read($bytes),
@@ -510,20 +513,11 @@ final class Agent
      * problem. Sniffing happens after this, on CONTENT, never on the extension
      * — an extension is a claim by whoever named the file.
      */
-    private static function bytesFrom(string $bytesOrPath): string
+    private static function bytesFrom(string $bytesOrPath, array $options = []): string
     {
-        // A NUL byte means this is already binary content, not a path. Checked
-        // first because is_file() on a multi-megabyte string is wasteful and on
-        // some platforms errors on a path that long.
-        if (str_contains($bytesOrPath, "\0")) {
-            return $bytesOrPath;
-        }
-
-        if (strlen($bytesOrPath) <= 4096 && is_file($bytesOrPath)) {
-            return \LastWord\Reader\FileInput::read($bytesOrPath);
-        }
-
-        return $bytesOrPath;
+        return \LastWord\Helpers\InputSource::isPath($bytesOrPath, $options)
+            ? \LastWord\Reader\FileInput::read($bytesOrPath)
+            : $bytesOrPath;
     }
 
     /**
@@ -557,7 +551,7 @@ final class Agent
      */
     public static function convertTemplate(string $bytesOrPath, ?string $to = null, array $options = []): string
     {
-        $bytes = self::bytesFrom($bytesOrPath);
+        $bytes = self::bytesFrom($bytesOrPath, $options);
         $format = Format::detect($bytes);
         if ($format !== Format::DOCX && $format !== Format::ODT) {
             throw new UnsupportedFormatException(
@@ -1032,10 +1026,10 @@ final class Agent
      * @param  string|array<string, mixed>  $input  bytes, a path, or a Doc
      * @return array<string, mixed>
      */
-    public static function catalog(string|array $input): array
+    public static function catalog(string|array $input, array $options = []): array
     {
         try {
-            $loaded = Exporter::load($input);
+            $loaded = Exporter::load($input, $options);
         } catch (InputRefused $e) {
             return ['ok' => false, 'refused' => ['reason' => $e->reason]];
         }

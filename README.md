@@ -1,5 +1,14 @@
 # LastWord
 
+## Source selection belongs to the host
+
+For PHP's `read`, `fromBytes`, template conversion/styling and exchange, the app must pin `{"source":"bytes"}`
+when it passes user-supplied contents. A trusted local file may use
+`{"source":"path"}`; a missing explicit path is an error. Omission keeps legacy
+local guessing, but never selects a `scheme://` URL as a path. An upload or the
+model must never choose this setting. APIs that distinguish bytes from a path
+by their input type already avoid this guessing: pass bytes for contents.
+
 [![Fancified](art/fancified.svg)](https://particle.academy)
 
 PHP package for reading and writing word-processing documents (`.docx`)
@@ -84,7 +93,8 @@ $result = Agent::write($doc, storage_path('app/notes.docx'));
 $bytes = Agent::toBytes($doc);
 
 // And read any .docx back into the same model — including Word-authored files
-$model = Agent::read($bytes);      // or Agent::read('/path/to/file.docx')
+$model = Agent::read($bytes, ['source' => 'bytes']);
+// An authorized local file: Agent::read($path, ['source' => 'path'])
 ```
 
 ## The Editor round-trip
@@ -97,7 +107,7 @@ edges.
 use LastWord\Agent;
 
 // Inbound: a Word file arrives → markdown for the Editor
-$doc = Agent::read($uploadedBytes);
+$doc = Agent::read($uploadedBytes, ['source' => 'bytes']);
 $markdown = Agent::toMarkdown($doc);
 
 // … the Editor (or an agent) edits the markdown …
