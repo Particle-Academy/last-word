@@ -62,7 +62,11 @@ final class XmlBudget
             $kind = $text[$open + 1] ?? '';
             if ($kind === '/') {
                 $from = $open + 2;
-                $name = substr($text, $from, strcspn($text, " \t\r\n>", $from));
+                $end = $from + strcspn($text, " \t\r\n><", $from);
+                $name = substr($text, $from, $end - $from);
+                if ($end >= $length || $text[$end] === '<') {
+                    $certain = false;
+                }
                 if ($overflow > 0) {
                     $overflow--;
                     $certain = false;
@@ -72,7 +76,7 @@ final class XmlBudget
                 if ($styleDepth !== null && count($stack) + $overflow <= $styleDepth && $certain) {
                     $styleDepth = null;
                 }
-                $at = $from;
+                $at = $end;
 
                 continue;
             }
