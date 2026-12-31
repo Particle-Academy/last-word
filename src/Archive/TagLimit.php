@@ -24,8 +24,9 @@ use LastWord\Exceptions\ArchiveRefused;
  * the parser takes from it is one well-formed attribute after another. Only a tag found that
  * way is looked at in its place, and it is let through when it is certainly text: in a
  * comment, a CDATA section or a processing instruction, with nothing malformed before it.
- * The namespace count does follow the markup, and from the first thing that is not certain
- * takes every declaration as in scope everywhere.
+ * The namespace count does follow the markup, to the last declaration: the rest is counted at
+ * once, as if those in scope there stayed so to the end. From the first thing that is not
+ * certain it takes every declaration as in scope everywhere.
  *
  * Dark Slide and Last Word carry the same class; the two are meant to stay the same. Only the
  * namespace and {@see refuse()} belong to the package.
@@ -116,11 +117,15 @@ final class TagLimit
             return $declared * self::names($text, 0, $length);
         }
         $lookups = 0;
+        $last = (int) strrpos($text, 'xmlns'); // past it the scope only shrinks
         $scope = 0; // the declarations in scope
         $around = []; // the same for each element around this place
         $at = 0;
         $stride = 256;
         while ($at < $length) {
+            if ($at > $last) {
+                return $lookups + self::lookupsAnywhere($text, $at, $scope);
+            }
             if ($text[$at] !== '<' || ($text[$at + 1] ?? '') !== '/') {
                 $plain = $stride > 0 ? preg_match(self::PLAIN_RUN, substr($text, $at, $stride), $m) : 0;
                 if ($plain === 1) {
@@ -152,6 +157,9 @@ final class TagLimit
                 }
                 $lookups += $after === '' ? 0 : $scope * substr_count($after, '=');
                 $at += strlen($tag);
+                if ($at > $last) {
+                    break;
+                }
             }
             if ($tags === []) {
                 $end = $text[$at] === '<' ? self::textEnd($text, $at) : (strpos($text, '<', $at) ?: $length);
