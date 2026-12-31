@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-30
+
 ### Added
 
 - **Sizes and spacing are settings of the document.** A new optional `styles` object sets the size, the
@@ -13,49 +15,6 @@
   **Consumer action:** none.
 - `Agent::styles($doc)` gives every size and space a document is written with, in the shape of `styles`, and
   `Agent::styles()` the defaults, for a settings form.
-
-### Security
-
-- **BREAKING: a small hostile file can no longer keep a reader busy for minutes.** A file with more than 256
-  attributes on one XML element is refused with `ArchiveRefused`: `reason` is `archive_limit`, and the new
-  `limit`, `max` and `actual`, and the message, name the limit `maxAttributes`, its value and what the file
-  needs. A part in an encoding that these files do not use (UTF-7 or EBCDIC, say) is refused too, with the
-  reason `archive_unsupported`. Files from Office, LibreOffice and this package are far below the limit and
-  read as before.
-  **Consumer action:** none. If a file you trust is refused, raise the limit:
-  `Agent::read($file, ['maxAttributes' => 1000])`. `fromBytes()`, `toBytes()`, `write()` and `layout()` (for
-  a template) and `convertTemplate()`, in a new last argument, take it too. A template over it raises
-  `TemplateException`, as for the other limits.
-- **BREAKING: a small hostile file can no longer keep a reader busy, second limit.** The namespace
-  declarations in scope, added up over the elements and attributes of a file, may be 250 million. Past that
-  the file is refused as above, with the limit `maxNamespaceLookups`. Files from Office, LibreOffice and this
-  package are far below it.
-  The relationships of a .docx are parsed once.
-  **Consumer action:** none. If a file you trust is refused, raise the limit:
-  `Agent::read($file, ['maxNamespaceLookups' => 1_000_000_000])`, wherever `maxAttributes` goes.
-- **A small hostile file or text can no longer keep a reader busy.** Time once grew with the
-  square of the length for a .doc with thousands of fields in each other (30 s for 60 KB) and
-  for `fromMarkdown()` on a long run of `[` or `![` (6 s for 400 KB). Both now take the time
-  their length takes, and read the same. An RTF field reads its instruction once, however many
-  results it has. **Consumer action:** none; update if you read files or markdown from others.
-- **Quotes in quotes in markdown end at 120 deep.** What is quoted deeper is read as text of
-  the 120th quote. A line of 20,000 `>` used to end in a fatal memory error.
-  **Consumer action:** none.
-
-### Fixed
-
-- **`Agent::layout()` measures the sizes and spacing the file is written with**, a document's `styles` included, so
-  it agrees with last-word-ui again: the space between list items, a quote's own indent, footnotes, code, and `bold`,
-  `italic` and `keepNext` set to `false`. It also measures a table in a quote to the pixel, finds the places a page
-  may cut it, and counts the footnotes in it. **A page count may differ from the one an older version gave.**
-  **Consumer action:** take stored page counts again, and use a last-word-ui newer than 0.9.0, which draws the same.
-- **What a table cell holds can no longer end its cell or its row in markdown.** Code holding a pipe, and a link
-  whose address held one, split the column in two, and a lone `\r` began a new row.
-  A pipe in code or in a link's address is now written `\|`. Where an odd number of
-  backslashes stands before it, GFM has no way to write it, so in code that one backslash and
-  the pipe become plain text between two code spans, and in an address the pipe becomes `%7C`.
-  A line end (`\r`, `\r\n` or `\n`) in a run is a space; in an address in a cell it is
-  `%0D` or `%0A`. **Consumer action:** none, unless you compare the markdown of such cells.
 
 ### Changed
 
@@ -89,7 +48,50 @@
 - **BREAKING: `bold`, `italic` and `underline` set to `false` are written**, so they win over the style of a heading,
   a quote or a link, and over the bold of a header row; so is `keepNext: false` on a heading. They used to
   do nothing. **Consumer action:** leave the key out where you do not mean it.
-- Tests: the fancy-conformance pin moved from 0.71.0 to 0.72.0 (dev-only). No runtime change; nothing to do.
+- Tests: the pinned fancy-conformance fixtures are now 0.72.0. No change to the package; nothing to do.
+
+### Fixed
+
+- **`Agent::layout()` measures the sizes and spacing the file is written with**, a document's `styles` included, so
+  it agrees with last-word-ui again: the space between list items, a quote's own indent, footnotes, code, and `bold`,
+  `italic` and `keepNext` set to `false`. It also measures a table in a quote to the pixel, finds the places a page
+  may cut it, and counts the footnotes in it. **A page count may differ from the one an older version gave.**
+  **Consumer action:** take stored page counts again, and use a last-word-ui newer than 0.9.0, which draws the same.
+- **What a table cell holds can no longer end its cell or its row in markdown.** Code holding a pipe, and a link
+  whose address held one, split the column in two, and a lone `\r` began a new row.
+  A pipe in code or in a link's address is now written `\|`. Where an odd number of
+  backslashes stands before it, GFM has no way to write it, so in code that one backslash and
+  the pipe become plain text between two code spans, and in an address the pipe becomes `%7C`.
+  A line end (`\r`, `\r\n` or `\n`) in a run is a space; in an address in a cell it is
+  `%0D` or `%0A`. **Consumer action:** none, unless you compare the markdown of such cells.
+
+### Security
+
+- **BREAKING: a small hostile file can no longer keep a reader busy for minutes.** A file with more than 256
+  attributes on one XML element is refused with `ArchiveRefused`: `reason` is `archive_limit`, and the new
+  `limit`, `max` and `actual`, and the message, name the limit `maxAttributes`, its value and what the file
+  needs. A part in an encoding that these files do not use (UTF-7 or EBCDIC, say) is refused too, with the
+  reason `archive_unsupported`. Files from Office, LibreOffice and this package are far below the limit and
+  read as before.
+  **Consumer action:** none. If a file you trust is refused, raise the limit:
+  `Agent::read($file, ['maxAttributes' => 1000])`. `fromBytes()`, `toBytes()`, `write()` and `layout()` (for
+  a template) and `convertTemplate()`, in a new last argument, take it too. A template over it raises
+  `TemplateException`, as for the other limits.
+- **BREAKING: a small hostile file can no longer keep a reader busy, second limit.** The namespace
+  declarations in scope, added up over the elements and attributes of a file, may be 250 million. Past that
+  the file is refused as above, with the limit `maxNamespaceLookups`. Files from Office, LibreOffice and this
+  package are far below it.
+  The relationships of a .docx are parsed once.
+  **Consumer action:** none. If a file you trust is refused, raise the limit:
+  `Agent::read($file, ['maxNamespaceLookups' => 1_000_000_000])`, wherever `maxAttributes` goes.
+- **A small hostile file or text can no longer keep a reader busy.** Time once grew with the
+  square of the length for a .doc with thousands of fields in each other (30 s for 60 KB) and
+  for `fromMarkdown()` on a long run of `[` or `![` (6 s for 400 KB). Both now take the time
+  their length takes, and read the same. An RTF field reads its instruction once, however many
+  results it has. **Consumer action:** none; update if you read files or markdown from others.
+- **Quotes in quotes in markdown end at 120 deep.** What is quoted deeper is read as text of
+  the 120th quote. A line of 20,000 `>` used to end in a fatal memory error.
+  **Consumer action:** none.
 
 ## [0.23.1] - 2026-12-26
 
