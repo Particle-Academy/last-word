@@ -31,8 +31,8 @@ final class LineBreaker
     /**
      * @param  list<array{text: string, pt: float, bold?: bool, italic?: bool, ls?: float, mono?: bool, caps?: bool, mark?: int}>  $pieces
      *                                                                                                                                    A piece with `mark` is a footnote reference (a superscript): it takes width, never height.
-     * @return array{height: int, lines: list<array{top: int, height: int, bottom: int}>, marks: array<int, int>}
-     *                                                                                                            `bottom` is the bottom of the line's TEXT (what last-word-ui cuts a page at), from the block's top; `marks` maps a footnote id to the vertical centre of its line.
+     * @return array{height: int, lines: list<array{top: int, height: int, from: int, bottom: int}>, marks: array<int, int>}
+     *                                                                                                            `from` and `bottom` are the ends of the line's TEXT (last-word-ui cuts a page at the bottom), from the block's top, never past the line; `marks` maps a footnote id to the vertical centre of its line.
      */
     public static function layout(array $pieces, float $width, float $strutPt, float $multiple, Metrics $m): array
     {
@@ -155,12 +155,15 @@ final class LineBreaker
             }
             // The text's own rect ends at the baseline plus its descent; an
             // empty line still draws a zero-width space at the paragraph size.
-            $textDesc = $sizes === [] ? $m->descent($strutPt) : 0;
-            foreach ($sizes as $pt) {
-                $textDesc = max($textDesc, $m->descent($pt));
+            $textAsc = 0;
+            $textDesc = 0;
+            foreach ($sizes === [] ? [$strutPt] : $sizes as $pt) {
+                $box = self::box($pt, $multiple, $m);
+                $textAsc = max($textAsc, min($box['asc'], $m->ascent($pt)));
+                $textDesc = max($textDesc, min($box['desc'], $m->descent($pt)));
             }
             $height = $asc + $desc;
-            $lines[] = ['top' => $top, 'height' => $height, 'bottom' => $top + $asc + $textDesc];
+            $lines[] = ['top' => $top, 'height' => $height, 'from' => $top + $asc - $textAsc, 'bottom' => $top + $asc + $textDesc];
             for ($j = $a; $j < $b; $j++) {
                 if ($chars[$j]['mark'] !== null && ! isset($marks[$chars[$j]['mark']])) {
                     // The mark is a <sup> (vertical-align: super): its baseline

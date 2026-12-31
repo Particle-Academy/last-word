@@ -402,14 +402,14 @@ http/https/mailto, images as data URIs), `docx` (from .doc, .odt, .rtf).
 
 `Agent::layout()` lays a document out the way the
 [`@particle-academy/last-word-ui`](https://www.npmjs.com/package/@particle-academy/last-word-ui)
-viewer (0.3.0+) does, without a browser. That viewer draws Calibri and
+viewer does, without a browser. That viewer draws Calibri and
 unspecified text in a bundled Carlito (metric-compatible with Calibri), so its
 pages are the same on every machine, and this matches them: on the shared
 fixtures, the page count, every page start and every measured line agree
 exactly.
 
-A document's `styles` are measured too, but the viewer does not draw them yet: with `styles`, the page
-count is the file's, not the viewer's.
+A document's `styles` are measured as the viewer draws them. That needs a viewer newer than 0.9.0: 0.9.0
+and older draw their own sizes and spacing and ignore `styles`, so their page count can differ.
 
 ```php
 $l = Agent::layout($doc);                       // or Agent::layout($doc, $writeOptions)

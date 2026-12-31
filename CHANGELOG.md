@@ -44,6 +44,11 @@
 
 ### Fixed
 
+- **`Agent::layout()` measures the sizes and spacing the file is written with**, a document's `styles` included, so
+  it agrees with last-word-ui again: the space between list items, a quote's own indent, footnotes, code, and `bold`,
+  `italic` and `keepNext` set to `false`. It also measures a table in a quote to the pixel, finds the places a page
+  may cut it, and counts the footnotes in it. **A page count may differ from the one an older version gave.**
+  **Consumer action:** take stored page counts again, and use a last-word-ui newer than 0.9.0, which draws the same.
 - **What a table cell holds can no longer end its cell or its row in markdown.** Code holding a pipe, and a link
   whose address held one, split the column in two, and a lone `\r` began a new row.
   A pipe in code or in a link's address is now written `\|`. Where an odd number of

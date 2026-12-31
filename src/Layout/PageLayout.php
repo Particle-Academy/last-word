@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace LastWord\Layout;
 
 use LastWord\Schema\Schema;
-use LastWord\Schema\Styles;
 
 /**
  * The page layout last-word-ui draws for a Doc, computed without a browser.
@@ -95,8 +94,7 @@ final class PageLayout
     public static function measure(array $doc): array
     {
         $m = Metrics::load();
-        $defaultSize = (is_int($doc['defaultSize'] ?? null) || is_float($doc['defaultSize'] ?? null)) ? (float) $doc['defaultSize'] : 11.0;
-        $styles = Styles::given($doc);
+        $look = BlockMeasurer::look($doc);
         $base = [];
         $starts = [];
         $stretches = Schema::stretches($doc);
@@ -110,14 +108,10 @@ final class PageLayout
             $margins = Schema::pageMargins($stretch['doc']);
             $contentPt = max(1.0, $w - $margins['left'] - $margins['right']);
             $base[$k] = [
-                'size' => $defaultSize,
-                'spaceBefore' => (float) ($styles['paragraph']['spaceBefore'] ?? 0),
-                'spaceAfter' => (float) ($styles['paragraph']['spaceAfter'] ?? 8),
-                'lineHeight' => (float) ($styles['paragraph']['lineHeight'] ?? Metrics::DEFAULT_LINE_MULTIPLE),
                 'width' => Metrics::lu($contentPt),
                 'contentPt' => $contentPt,
+                'text' => 'paragraph',
                 'bold' => false,
-                'italic' => false,
             ];
             $stretches[$k]['paper'] = [$size, $w, $h];
             $stretches[$k]['margins'] = $margins;
@@ -129,18 +123,19 @@ final class PageLayout
 
         // The body, in document order: the measurer numbers footnote marks as
         // it meets them, which is the viewer's numbering order too.
-        $body = new BlockMeasurer($m, styles: $styles);
+        $body = new BlockMeasurer($m, $look);
         $blocks = is_array($doc['blocks'] ?? null) ? array_values($doc['blocks']) : [];
+        $near = Neighbours::of($blocks);
         $measured = [];
         $k = 0;
         foreach ($blocks as $i => $block) {
             $k = $starts[$i] ?? $k;
-            $measured[] = is_array($block) && ($block['type'] ?? null) !== 'pageBreak' ? $body->block($block, $base[$k]) : null;
+            $measured[] = is_array($block) && ($block['type'] ?? null) !== 'pageBreak' ? $body->block($block, $base[$k], $near[$i]) : null;
         }
 
         // A note measures at the text width of the page holding its mark.
         $noteHeights = [];
-        $noteMeasurer = new BlockMeasurer($m, false, styles: $styles);
+        $noteMeasurer = new BlockMeasurer($m, $look, false);
         foreach ($stretches as $k => $stretch) {
             $offset = count($noteHeights);
             foreach (self::footnotes(array_values($stretch['blocks'])) as $id => $fn) {
@@ -160,7 +155,7 @@ final class PageLayout
                     $n = $slot === 'even' ? '2' : '1';
                     $fields = ['page' => $n, 'pages' => $n, 'section' => (string) ($k + 1), 'sectionpages' => $n, 'author' => $author, 'title' => $title, 'filename' => ''];
                     $heights[$kind][$slot] = $band !== null && self::hasBand($band)
-                        ? (new BlockMeasurer($m, false, $fields, $styles))->band($band, $base[$k]) / 64
+                        ? (new BlockMeasurer($m, $look, false, $fields))->band($band, $base[$k]) / 64
                         : 0.0;
                 }
             }
@@ -217,7 +212,7 @@ final class PageLayout
      * The packer's item for one top-level block (`measure.ts`).
      *
      * @param  array<string, mixed>  $block
-     * @param  array{h: int, bottoms: list<int>, marks: array<int, int>, rows?: list<array{h: int, marks: array<int, int>}>}|null  $r
+     * @param  array{h: int, lines: list<array{0: int, 1: int}>, marks: array<int, int>, rows?: list<array{h: int, marks: array<int, int>}>}|null  $r
      * @param  array<int, float>  $noteHeights
      * @return array<string, mixed>
      */
@@ -244,9 +239,19 @@ final class PageLayout
         $bps = [];
         if (in_array($block['type'] ?? null, self::SPLITTABLE, true)) {
             // `lineBreakpoints`: the bottom of every text line but the last,
-            // inside the block.
-            $bottoms = $r['bottoms'];
-            sort($bottoms);
+            // inside the block. Text side by side in a table's cells is one line
+            // where it overlaps, so a cut never crosses any.
+            $lines = $r['lines'];
+            usort($lines, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
+            $bottoms = [];
+            foreach ($lines as [$from, $to]) {
+                $last = count($bottoms) - 1;
+                if ($last >= 0 && $from < $bottoms[$last] - 32) {
+                    $bottoms[$last] = max($bottoms[$last], $to);
+                } else {
+                    $bottoms[] = $to;
+                }
+            }
             array_pop($bottoms);
             $bps = array_values(array_filter($bottoms, static fn (int $b): bool => $b > 0 && $b < $height - 32));
             if ($block['type'] === 'paragraph' || $block['type'] === 'heading') {
@@ -263,7 +268,7 @@ final class PageLayout
             'type' => 'block',
             'height' => $height / 64,
             'breakpoints' => array_map(static fn (int $b): float => $b / 64, $bps),
-            'keepNext' => $block['type'] === 'heading' || ($block['keepNext'] ?? false) === true,
+            'keepNext' => ($block['keepNext'] ?? null) === true || ($block['type'] === 'heading' && ($block['keepNext'] ?? null) !== false),
             'footnotes' => $notes,
         ];
     }

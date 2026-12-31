@@ -4,17 +4,18 @@ declare(strict_types=1);
 
 namespace LastWord\Layout;
 
+use LastWord\Schema\Styles;
+
 /**
  * Measures blocks the way last-word-ui renders them (`render.tsx` and the
  * measuring copy in `DocViewer.tsx`), in Blink LayoutUnits (1/64 px).
  *
- * Each method mirrors one renderer: the same defaults (8pt after a paragraph,
- * headings 20/16/14/13/12/11pt with 12pt before and 6pt after, lists indented
- * 36pt, cell padding 3/5.4pt, 0.5pt borders), the same box model (paragraph
- * borders with 1pt / 4pt padding, border widths snapped to whole px as Blink
- * draws them) and the same line boxes. A change to a renderer there needs the
- * same change here; the shared agreement fixtures are what notice when it
- * does not happen.
+ * Each method mirrors one renderer: the same box model (paragraph borders with
+ * 1pt / 4pt padding, border widths snapped to whole px as Blink draws them, cell
+ * padding 3/5.4pt, 0.5pt table borders) and the same line boxes. Sizes, spaces,
+ * line heights and indents are the writer's own table and the document's `styles`
+ * ({@see Styles}). A change to a renderer there needs the same change here; the
+ * shared agreement fixtures are what notice when it does not happen.
  *
  * What is NOT exact, and why: text in a font other than Calibri (measured with
  * Carlito's advances, but the browser uses whatever that font is), code
@@ -23,91 +24,130 @@ namespace LastWord\Layout;
  */
 final class BlockMeasurer
 {
-    public const HEADING_SIZES = [20.0, 16.0, 14.0, 13.0, 12.0, 11.0];
-
     public const BAND_SIZE = 9.0;
 
-    public const FOOTNOTE_SIZE = 10.0;
+    /** Indents stop at 22 inches, and at the sixth level: the writer defines no more. */
+    private const MAX_INDENT = 1584.0;
 
-    private const LIST_INDENT = 36.0;
+    private const MAX_LIST_LEVEL = 5;
+
+    /** A rule is an empty line's bottom border: 1pt above it, and its 0.75pt. */
+    private const RULE = 1.75;
 
     private int $nextMark = 0;
 
     /**
+     * @param  array<string, array<string, float>>  $look  {@see look()}
      * @param  array<string, string>|null  $fields  band field values, by token name; null in the body
-     * @param  array<string, array<string, int|float>>  $styles  the document's `styles` ({@see \LastWord\Schema\Styles::given()})
      */
     public function __construct(
         private readonly Metrics $m,
+        private readonly array $look,
         private readonly bool $marks = true,
         private readonly ?array $fields = null,
-        private readonly array $styles = [],
     ) {}
 
     /**
-     * What the document's `styles` say of a kind of text, else `$fallback`: the
-     * viewer's own value, which the agreement fixtures hold this class to. A list
-     * and a quote take the line, and a quote the space, from the paragraph's.
-     */
-    private function said(string $style, string $property, float $fallback): float
-    {
-        $follows = $style === 'quote' && $property !== 'size' || $style === 'list' && $property === 'lineHeight';
-
-        return (float) ($this->styles[$style][$property] ?? ($follows ? $this->styles['paragraph'][$property] ?? null : null) ?? $fallback);
-    }
-
-    /**
-     * The context of the blocks inside, in the type and spacing of `$style`.
+     * Every size and space of the document by kind of text, in points and as the file
+     * holds them (half-points, twips, 240ths of a line), so what is measured is what is
+     * written. Body text's size, which `styles` has no key for, is the `paragraph`'s here.
      *
-     * @param  array<string, mixed>  $ctx
-     * @return array<string, mixed>
+     * @param  array<string, mixed>  $doc
+     * @return array<string, array<string, float>>
      */
-    private function inside(string $style, array $ctx): array
+    public static function look(array $doc): array
     {
-        foreach (['size', 'spaceBefore', 'spaceAfter', 'lineHeight'] as $property) {
-            $ctx[$property] = $this->said($style, $property, $ctx[$property]);
+        $styles = Styles::effective($doc);
+        // The document's size is what a list has when `styles` says nothing.
+        $styles['paragraph']['size'] = Styles::effective(['defaultSize' => $doc['defaultSize'] ?? null])['list']['size'];
+        $out = [];
+        foreach ($styles as $style => $values) {
+            foreach ($values as $property => $value) {
+                $out[$style][$property] = (float) (Styles::units($property, $value) / Styles::units($property, 1));
+            }
         }
+        // Items stand against each other until the list has a space of its own.
+        $out['list']['touch'] = $styles['list']['spaceBefore'] == 0 && $styles['list']['spaceAfter'] == 0 ? 1.0 : 0.0;
 
-        return $ctx;
+        return $out;
     }
 
     /**
-     * Context: `size` (pt), `spaceAfter` (pt), `width` (LayoutUnits of the box
-     * the block lays out in), `contentPt` (the column the renderer was told, in
-     * points: images and charts are capped at it), `bold`, `italic`.
+     * Context: `width` (LayoutUnits of the box the block lays out in), `contentPt`
+     * (the column the renderer was told, in points: images and charts are capped at
+     * it), `text` (what a plain paragraph is here: `paragraph`, `quote` or `footnote`)
+     * and `bold` (a header row's cell, whose own paragraphs and headings are bold).
      *
      * @param  array<string, mixed>  $block
-     * @param  array{size: float, spaceAfter: float, width: int, contentPt: float, bold: bool, italic: bool, spaceBefore: float, lineHeight: float}  $ctx
-     * @return array{h: int, bottoms: list<int>, marks: array<int, int>, rows?: list<array{h: int, marks: array<int, int>}>}
+     * @param  array{width: int, contentPt: float, text: string, bold: bool}  $ctx
+     * @param  array{before: ?string, after: ?string}  $near  {@see Neighbours::of()}
+     * @return array{h: int, lines: list<array{0: int, 1: int}>, marks: array<int, int>, rows?: list<array{h: int, marks: array<int, int>}>}
      */
-    public function block(array $block, array $ctx): array
+    public function block(array $block, array $ctx, array $near = ['before' => null, 'after' => null]): array
     {
+        $body = $this->look['paragraph'];
+
         return match ($block['type'] ?? null) {
-            'paragraph' => $this->paragraph($block, $ctx['size'], $ctx['spaceAfter'], $ctx['spaceBefore'], $ctx, false),
+            'paragraph' => $this->paragraph($block, $this->look[$ctx['text']], $ctx['width'], $ctx['bold'], false, $ctx['text'] === 'quote'),
             'heading' => $this->heading($block, $ctx),
-            'list' => $this->listLevel($block['items'] ?? [], $ctx),
+            'list' => $this->listLevel($block['items'] ?? [], $ctx['width'], 0, 0.0, $near['before'] !== 'list', $near['after'] !== 'list'),
             'table' => $this->table($block, $ctx),
-            'code' => $this->code($block, $ctx),
-            'quote' => $this->quote($block, $ctx),
-            'image' => $this->image($block, $ctx),
-            'chart' => $this->chart($block, $ctx),
-            'shape' => $this->shape($block, $ctx),
-            'hr' => ['h' => Metrics::lu($ctx['spaceAfter']) + Metrics::lu($ctx['size'] * Metrics::SINGLE_LINE), 'bottoms' => [], 'marks' => []],
-            default => ['h' => 0, 'bottoms' => [], 'marks' => []],
+            'code' => $this->code($block, $ctx, $near),
+            // A quote is a style of its own paragraphs, not a box: what else is in it keeps its own.
+            'quote' => $this->blocks($block['blocks'] ?? null, ['text' => 'quote', 'bold' => false] + $ctx, $near),
+            'image' => $this->standing($this->image($block, $ctx)),
+            'chart' => $this->standing($this->chart($block, $ctx)),
+            'shape' => $this->standing($this->shape($block)),
+            'hr' => $this->standing(Metrics::lu(round($body['size'] * $body['lineHeight'] * Metrics::SINGLE_LINE + self::RULE, 3))),
+            default => ['h' => 0, 'lines' => [], 'marks' => []],
         };
     }
 
     /**
+     * What stands in the text without being text is a body paragraph, so it has its space.
+     *
+     * @return array{h: int, lines: list<array{0: int, 1: int}>, marks: array<int, int>}
+     */
+    private function standing(int $height): array
+    {
+        $body = $this->look['paragraph'];
+
+        return ['h' => Metrics::lu($body['spaceBefore']) + $height + Metrics::lu($body['spaceAfter']), 'lines' => [], 'marks' => []];
+    }
+
+    /**
+     * Blocks one under another.
+     *
+     * @param  array{width: int, contentPt: float, text: string, bold: bool}  $ctx
+     * @param  array{before: ?string, after: ?string}  $near
+     * @return array{h: int, lines: list<array{0: int, 1: int}>, marks: array<int, int>}
+     */
+    private function blocks(mixed $blocks, array $ctx, array $near = ['before' => null, 'after' => null]): array
+    {
+        $blocks = is_array($blocks) ? array_values($blocks) : [];
+        $beside = Neighbours::of($blocks, $near);
+        $h = 0;
+        $lines = [];
+        $marks = [];
+        foreach ($blocks as $i => $block) {
+            if (is_array($block)) {
+                $this->place($this->block($block, $ctx, $beside[$i]), $h, $lines, $marks);
+            }
+        }
+
+        return ['h' => $h, 'lines' => $lines, 'marks' => $marks];
+    }
+
+    /**
      * @param  array<string, mixed>  $block
-     * @param  array<string, mixed>  $ctx
-     * @return array{h: int, bottoms: list<int>, marks: array<int, int>}
+     * @param  array{width: int, contentPt: float, text: string, bold: bool}  $ctx
+     * @return array{h: int, lines: list<array{0: int, 1: int}>, marks: array<int, int>}
      */
     private function heading(array $block, array $ctx): array
     {
         $level = in_array($block['level'] ?? 1, [1, 2, 3, 4, 5, 6], true) ? $block['level'] ?? 1 : 1;
-        $ctx = $this->inside('heading' . $level, ['size' => self::HEADING_SIZES[$level - 1], 'spaceBefore' => 12.0, 'spaceAfter' => 6.0, 'lineHeight' => Metrics::DEFAULT_LINE_MULTIPLE] + $ctx);
 
-        return $this->paragraph($block, $ctx['size'], $ctx['spaceAfter'], $ctx['spaceBefore'], $ctx, true);
+        return $this->paragraph($block, $this->look['heading' . $level], $ctx['width'], $ctx['bold'], true, false);
     }
 
     private static function num(mixed $v, float $fallback): float
@@ -145,26 +185,32 @@ final class BlockMeasurer
     }
 
     /**
-     * A paragraph or a heading: `spacingStyle` padding around a `paragraphStyle` box.
+     * A paragraph, a heading or a list item: `spacingStyle` padding around a
+     * `paragraphStyle` box. What it says itself wins over `$look`, its style.
      *
      * @param  array<string, mixed>  $p
-     * @param  array{size: float, spaceAfter: float, width: int, contentPt: float, bold: bool, italic: bool, spaceBefore: float, lineHeight: float}  $ctx
-     * @return array{h: int, bottoms: list<int>, marks: array<int, int>}
+     * @param  array<string, float>  $look
+     * @param  bool  $header  its runs are bold for being in a header row
+     * @param  bool  $bold  its style is bold
+     * @param  bool  $italic  its style is italic
+     * @return array{h: int, lines: list<array{0: int, 1: int}>, marks: array<int, int>}
      */
-    private function paragraph(array $p, float $size, float $defaultAfter, float $defaultBefore, array $ctx, bool $bold, bool $noIndent = false): array
+    private function paragraph(array $p, array $look, int $width, bool $header, bool $bold, bool $italic): array
     {
-        $padTop = Metrics::lu(max(0.0, self::num($p['spaceBefore'] ?? null, $defaultBefore)));
-        $padBottom = Metrics::lu(max(0.0, self::num($p['spaceAfter'] ?? null, $defaultAfter)));
-        $box = $this->paraBox($p, $noIndent);
-        $width = ($ctx['width'] - $box['ml'] - $box['mr'] - $box['bl'] - $box['br'] - $box['pl'] - $box['pr']) / 64;
-        $pieces = $this->pieces($p['runs'] ?? [], $size, $ctx['bold'] || $bold, $ctx['italic']);
-        $multiple = self::num($p['lineHeight'] ?? null, $ctx['lineHeight']) * Metrics::SINGLE_LINE;
-        $text = LineBreaker::layout($pieces, $width, $size, $multiple, $this->m);
+        $padTop = Metrics::lu(max(0.0, self::num($p['spaceBefore'] ?? null, $look['spaceBefore'])));
+        $padBottom = Metrics::lu(max(0.0, self::num($p['spaceAfter'] ?? null, $look['spaceAfter'])));
+        $box = $this->paraBox($p, $look);
+        $inner = ($width - $box['ml'] - $box['mr'] - $box['bl'] - $box['br'] - $box['pl'] - $box['pr']) / 64;
+        $pieces = $this->pieces($p['runs'] ?? [], $look['size'], $header, $bold, $italic);
+        // A line height of zero or less is not written, so the style's stands.
+        $own = self::num($p['lineHeight'] ?? null, 0.0);
+        $multiple = ($own > 0 ? $own : $look['lineHeight']) * Metrics::SINGLE_LINE;
+        $text = LineBreaker::layout($pieces, $inner, $look['size'], $multiple, $this->m);
         $offset = $padTop + $box['bt'] + $box['pt'];
 
         return [
             'h' => $offset + $text['height'] + $box['pb'] + $box['bb'] + $padBottom,
-            'bottoms' => array_map(static fn (array $l): int => $offset + $l['bottom'], $text['lines']),
+            'lines' => self::lines($text['lines'], $offset),
             'marks' => array_map(static fn (int $at): int => $offset + $at, $text['marks']),
         ];
     }
@@ -173,9 +219,10 @@ final class BlockMeasurer
      * Indents, borders and the padding a border brings, LayoutUnits.
      *
      * @param  array<string, mixed>  $p
+     * @param  array<string, float>  $look
      * @return array{ml: int, mr: int, bt: int, bb: int, bl: int, br: int, pt: int, pb: int, pl: int, pr: int}
      */
-    private function paraBox(array $p, bool $noIndent): array
+    private function paraBox(array $p, array $look): array
     {
         $b = is_array($p['borders'] ?? null) ? $p['borders'] : [];
         $bt = self::edge($b['top'] ?? null);
@@ -184,8 +231,8 @@ final class BlockMeasurer
         $br = self::edge($b['right'] ?? null);
 
         return [
-            'ml' => $noIndent ? 0 : Metrics::lu(self::num($p['indentLeft'] ?? null, 0.0)),
-            'mr' => Metrics::lu(self::num($p['indentRight'] ?? null, 0.0)),
+            'ml' => Metrics::lu(self::num($p['indentLeft'] ?? null, $look['indentLeft'] ?? 0.0)),
+            'mr' => Metrics::lu(self::num($p['indentRight'] ?? null, $look['indentRight'] ?? 0.0)),
             'bt' => $bt, 'bb' => $bb, 'bl' => $bl, 'br' => $br,
             'pt' => $bt > 0 ? Metrics::lu(1.0) : 0,
             'pb' => $bb > 0 ? Metrics::lu(1.0) : 0,
@@ -196,11 +243,12 @@ final class BlockMeasurer
 
     /**
      * Runs as line-breaker pieces: each run's size, weight, slant and letter
-     * spacing, its footnote mark (a superscript at 0.65em) after it.
+     * spacing, its footnote mark (a superscript at 0.65em) after it. `false` on a run
+     * turns off what its style or a header row turns on; a mark has only the style's.
      *
      * @return list<array<string, mixed>>
      */
-    private function pieces(mixed $runs, float $size, bool $bold, bool $italic): array
+    private function pieces(mixed $runs, float $size, bool $header, bool $bold, bool $italic): array
     {
         $out = [];
         $visible = false;
@@ -214,13 +262,13 @@ final class BlockMeasurer
             }
             if ($text !== '') {
                 $visible = true;
-                $pt = (is_int($run['size'] ?? null) || is_float($run['size'] ?? null)) && $run['size'] > 0 ? (float) $run['size'] : (! empty($run['code']) ? $this->said('inlineCode', 'size', $size) : $size);
+                $pt = (is_int($run['size'] ?? null) || is_float($run['size'] ?? null)) && $run['size'] > 0 ? (float) $run['size'] : (! empty($run['code']) ? $this->look['inlineCode']['size'] : $size);
                 $ls = (is_int($run['letterSpacing'] ?? null) || is_float($run['letterSpacing'] ?? null)) ? Metrics::px((float) $run['letterSpacing']) : 0.0;
                 $out[] = [
                     'text' => $text,
                     'pt' => $pt,
-                    'bold' => $bold || ! empty($run['bold']),
-                    'italic' => $italic || ! empty($run['italic']),
+                    'bold' => ! empty($run['bold']) || (($bold || $header) && ($run['bold'] ?? null) !== false),
+                    'italic' => ! empty($run['italic']) || ($italic && ($run['italic'] ?? null) !== false),
                     'ls' => $ls,
                     'mono' => ! empty($run['code']),
                     'caps' => ! empty($run['smallCaps']),
@@ -259,39 +307,76 @@ final class BlockMeasurer
     }
 
     /**
-     * @param  array{size: float, spaceAfter: float, width: int, contentPt: float, bold: bool, italic: bool, spaceBefore: float, lineHeight: float}  $ctx
-     * @return array{h: int, bottoms: list<int>, marks: array<int, int>}
+     * One level of a list, in a box `$width` wide whose left edge is `$from` points from
+     * the column: where the text of the item holding it starts.
+     *
+     * @param  bool  $first  its first item is the first of a run of items
+     * @param  bool  $last  its last item is the last of one
+     * @return array{h: int, lines: list<array{0: int, 1: int}>, marks: array<int, int>}
      */
-    private function listLevel(mixed $items, array $ctx): array
+    private function listLevel(mixed $items, int $width, int $level, float $from, bool $first, bool $last): array
     {
-        $indent = Metrics::lu($this->said('list', 'indentLeft', self::LIST_INDENT));
-        $inner = $this->inside('list', ['width' => $ctx['width'] - $indent, 'spaceBefore' => 0.0] + $ctx);
+        $look = $this->look['list'];
+        $at = min(self::MAX_INDENT, $look['indentLeft'] * (min($level, self::MAX_LIST_LEVEL) + 1));
+        $width -= Metrics::lu(round($at - $from, 3));
+        $items = is_array($items) ? array_values($items) : [];
         $h = 0;
-        $bottoms = [];
+        $lines = [];
         $marks = [];
-        foreach (is_array($items) ? $items : [] as $item) {
+        foreach ($items as $i => $item) {
             $item = is_array($item) ? $item : [];
-            $para = $this->paragraph($item, $inner['size'], $inner['spaceAfter'], $inner['spaceBefore'], $inner, false, true);
-            $this->place($para, $h, $bottoms, $marks);
-            if (is_array($item['children'] ?? null) && $item['children'] !== []) {
-                $this->place($this->listLevel($item['children'], $inner), $h, $bottoms, $marks);
+            $children = is_array($item['children'] ?? null) ? $item['children'] : [];
+            $ends = $last && $i === count($items) - 1;
+            $left = self::num($item['indentLeft'] ?? null, $at);
+            $inner = $width - Metrics::lu(round($left - $at, 3));
+            $space = $this->itemSpace($item, $first && $i === 0, $ends && $children === []);
+            $this->place($this->paragraph(['indentLeft' => 0] + $item, $space + $look, $inner, false, false, false), $h, $lines, $marks);
+            if ($children !== []) {
+                $this->place($this->listLevel($children, $inner, $level + 1, $left, false, $ends), $h, $lines, $marks);
             }
         }
 
-        return ['h' => $h, 'bottoms' => $bottoms, 'marks' => $marks];
+        return ['h' => $h, 'lines' => $lines, 'marks' => $marks];
+    }
+
+    /**
+     * The space its style leaves a list item: none against another item, unless the
+     * item or `styles.list` says one.
+     *
+     * @param  array<string, mixed>  $item
+     * @return array{spaceBefore: float, spaceAfter: float}
+     */
+    private function itemSpace(array $item, bool $first, bool $last): array
+    {
+        $touch = $this->look['list']['touch'] > 0;
+        $look = $this->look[$touch ? 'paragraph' : 'list'];
+        $all = ! $touch || is_finite(self::num($item['spaceBefore'] ?? null, INF)) || is_finite(self::num($item['spaceAfter'] ?? null, INF));
+
+        return ['spaceBefore' => $all || $first ? $look['spaceBefore'] : 0.0, 'spaceAfter' => $all || $last ? $look['spaceAfter'] : 0.0];
+    }
+
+    /**
+     * Where each line's text starts and ends, `$offset` further down.
+     *
+     * @param  list<array{top: int, height: int, from: int, bottom: int}>  $lines
+     * @return list<array{0: int, 1: int}>
+     */
+    private static function lines(array $lines, int $offset): array
+    {
+        return array_map(static fn (array $l): array => [$offset + $l['from'], $offset + $l['bottom']], $lines);
     }
 
     /**
      * Stack a measured piece under what is already there.
      *
-     * @param  array{h: int, bottoms: list<int>, marks: array<int, int>}  $piece
-     * @param  list<int>  $bottoms
+     * @param  array{h: int, lines: list<array{0: int, 1: int}>, marks: array<int, int>}  $piece
+     * @param  list<array{0: int, 1: int}>  $lines
      * @param  array<int, int>  $marks
      */
-    private function place(array $piece, int &$h, array &$bottoms, array &$marks): void
+    private function place(array $piece, int &$h, array &$lines, array &$marks): void
     {
-        foreach ($piece['bottoms'] as $b) {
-            $bottoms[] = $h + $b;
+        foreach ($piece['lines'] as [$from, $to]) {
+            $lines[] = [$h + $from, $h + $to];
         }
         foreach ($piece['marks'] as $id => $at) {
             $marks[$id] = $h + $at;
@@ -300,51 +385,32 @@ final class BlockMeasurer
     }
 
     /**
-     * @param  array<string, mixed>  $block
-     * @param  array{size: float, spaceAfter: float, width: int, contentPt: float, bold: bool, italic: bool, spaceBefore: float, lineHeight: float}  $ctx
-     * @return array{h: int, bottoms: list<int>, marks: array<int, int>}
-     */
-    private function quote(array $block, array $ctx): array
-    {
-        $indentPt = $this->said('quote', 'indentLeft', 36.0) + $this->said('quote', 'indentRight', 0.0);
-        $inner = $this->inside('quote', ['width' => $ctx['width'] - Metrics::lu($indentPt), 'contentPt' => $ctx['contentPt'] - $indentPt, 'italic' => true] + $ctx);
-        $h = 0;
-        $bottoms = [];
-        $marks = [];
-        foreach (is_array($block['blocks'] ?? null) ? $block['blocks'] : [] as $child) {
-            if (is_array($child)) {
-                $this->place($this->block($child, $inner), $h, $bottoms, $marks);
-            }
-        }
-
-        return ['h' => $h, 'bottoms' => $bottoms, 'marks' => $marks];
-    }
-
-    /**
-     * Code: 10pt monospace at single spacing. Consolas is not bundled, so the
-     * wrap is an estimate on its advance; the line height is Carlito's.
+     * Code: monospace, and every line a paragraph of its style, so the space is only
+     * round a run of them. Consolas is not bundled, so the wrap is an estimate on its
+     * advance; the line height is Carlito's.
      *
      * @param  array<string, mixed>  $block
-     * @param  array{size: float, spaceAfter: float, width: int, contentPt: float, bold: bool, italic: bool, spaceBefore: float, lineHeight: float}  $ctx
-     * @return array{h: int, bottoms: list<int>, marks: array<int, int>}
+     * @param  array{width: int, contentPt: float, text: string, bold: bool}  $ctx
+     * @param  array{before: ?string, after: ?string}  $near
+     * @return array{h: int, lines: list<array{0: int, 1: int}>, marks: array<int, int>}
      */
-    private function code(array $block, array $ctx): array
+    private function code(array $block, array $ctx, array $near): array
     {
         $text = is_string($block['text'] ?? null) ? $block['text'] : '';
-        $size = $this->said('codeBlock', 'size', 10.0);
-        $width = $ctx['width'] - Metrics::lu($this->said('codeBlock', 'indentLeft', 0.0) + $this->said('codeBlock', 'indentRight', 0.0));
-        $r = LineBreaker::layout([['text' => $text, 'pt' => $size, 'mono' => true]], $width / 64, $size, $this->said('codeBlock', 'lineHeight', 1.0) * Metrics::SINGLE_LINE, $this->m);
-        $top = Metrics::lu($this->said('codeBlock', 'spaceBefore', 0.0));
+        $look = $this->look['codeBlock'];
+        $width = $ctx['width'] - Metrics::lu($look['indentLeft']) - Metrics::lu($look['indentRight']);
+        $r = LineBreaker::layout([['text' => $text, 'pt' => $look['size'], 'mono' => true]], $width / 64, $look['size'], $look['lineHeight'] * Metrics::SINGLE_LINE, $this->m);
+        $top = $near['before'] === 'code' ? 0 : Metrics::lu($look['spaceBefore']);
+        $bottom = $near['after'] === 'code' ? 0 : Metrics::lu($look['spaceAfter']);
 
-        return ['h' => $top + $r['height'] + Metrics::lu($this->said('codeBlock', 'spaceAfter', 0.0)), 'bottoms' => array_map(static fn (array $l): int => $top + $l['bottom'], $r['lines']), 'marks' => []];
+        return ['h' => $top + $r['height'] + $bottom, 'lines' => self::lines($r['lines'], $top), 'marks' => []];
     }
 
     /**
      * @param  array<string, mixed>  $block
-     * @param  array{size: float, spaceAfter: float, width: int, contentPt: float, bold: bool, italic: bool, spaceBefore: float, lineHeight: float}  $ctx
-     * @return array{h: int, bottoms: list<int>, marks: array<int, int>}
+     * @param  array{width: int, contentPt: float, text: string, bold: bool}  $ctx
      */
-    private function image(array $block, array $ctx): array
+    private function image(array $block, array $ctx): int
     {
         $size = ImageSize::resolve(
             is_string($block['src'] ?? null) ? $block['src'] : '',
@@ -353,7 +419,7 @@ final class BlockMeasurer
             Metrics::px($ctx['contentPt']),
         );
 
-        return ['h' => $size['height'] * 64 + Metrics::lu($ctx['spaceAfter']), 'bottoms' => [], 'marks' => []];
+        return $size['height'] * 64;
     }
 
     /**
@@ -362,31 +428,28 @@ final class BlockMeasurer
      * way an estimate: `approximate` says so.
      *
      * @param  array<string, mixed>  $block
-     * @param  array{size: float, spaceAfter: float, width: int, contentPt: float, bold: bool, italic: bool, spaceBefore: float, lineHeight: float}  $ctx
-     * @return array{h: int, bottoms: list<int>, marks: array<int, int>}
      */
-    private function shape(array $block, array $ctx): array
+    private function shape(array $block): int
     {
         if (is_array($block['anchor'] ?? null)) {
-            return ['h' => Metrics::lu($ctx['size'] * Metrics::SINGLE_LINE) + Metrics::lu($ctx['spaceAfter']), 'bottoms' => [], 'marks' => []];
+            return $this->m->lineBox($this->look['paragraph']['size'], $this->look['paragraph']['lineHeight'] * Metrics::SINGLE_LINE);
         }
 
-        return ['h' => Metrics::luPx(max(0.0, self::num($block['heightPx'] ?? null, 0.0))) + Metrics::lu($ctx['spaceAfter']), 'bottoms' => [], 'marks' => []];
+        return Metrics::luPx(max(0.0, self::num($block['heightPx'] ?? null, 0.0)));
     }
 
     /**
      * @param  array<string, mixed>  $block
-     * @param  array{size: float, spaceAfter: float, width: int, contentPt: float, bold: bool, italic: bool, spaceBefore: float, lineHeight: float}  $ctx
-     * @return array{h: int, bottoms: list<int>, marks: array<int, int>}
+     * @param  array{width: int, contentPt: float, text: string, bold: bool}  $ctx
      */
-    private function chart(array $block, array $ctx): array
+    private function chart(array $block, array $ctx): int
     {
         $max = Metrics::px($ctx['contentPt']);
         $pct = (is_int($block['width'] ?? null) || is_float($block['width'] ?? null)) && $block['width'] > 0 ? $max * min(100, (float) $block['width']) / 100 : $max;
         $width = min($max, self::num($block['widthPx'] ?? null, $pct));
         $height = self::num($block['heightPx'] ?? null, $width * 0.6);
 
-        return ['h' => Metrics::luPx($height) + Metrics::lu($ctx['spaceAfter']), 'bottoms' => [], 'marks' => []];
+        return Metrics::luPx($height);
     }
 
     // ── Tables ──────────────────────────────────────────────────────────
@@ -397,8 +460,8 @@ final class BlockMeasurer
      * shared: a row carries half of the border above it and half below.
      *
      * @param  array<string, mixed>  $block
-     * @param  array{size: float, spaceAfter: float, width: int, contentPt: float, bold: bool, italic: bool, spaceBefore: float, lineHeight: float}  $ctx
-     * @return array{h: int, bottoms: list<int>, marks: array<int, int>, rows: list<array{h: int, marks: array<int, int>}>}
+     * @param  array{width: int, contentPt: float, text: string, bold: bool}  $ctx
+     * @return array{h: int, lines: list<array{0: int, 1: int}>, marks: array<int, int>, rows: list<array{h: int, marks: array<int, int>}>}
      */
     private function table(array $block, array $ctx): array
     {
@@ -416,6 +479,11 @@ final class BlockMeasurer
 
         $rowOut = [];
         $total = 0;
+        // Borders collapse: a row holds its half of an edge, and the other half of the
+        // table's own top and bottom edges is outside the rows.
+        $over = 0;
+        $under = 0;
+        $cells = [];
         foreach ($rows as $r => $row) {
             $row = is_array($row) ? $row : [];
             $header = ($row['header'] ?? false) === true;
@@ -436,16 +504,10 @@ final class BlockMeasurer
                 $inner = [
                     'width' => $innerW,
                     'contentPt' => $ctx['contentPt'] * $widthPct * $share / 100,
-                    'bold' => $header || $ctx['bold'],
-                ] + $ctx;
-                $h = 0;
-                $bottoms = [];
-                $marks = [];
-                foreach (is_array($cell['blocks'] ?? null) ? $cell['blocks'] : [] as $b) {
-                    if (is_array($b)) {
-                        $this->place($this->block($b, $inner), $h, $bottoms, $marks);
-                    }
-                }
+                    'text' => 'paragraph',
+                    'bold' => $header,
+                ];
+                ['h' => $h, 'lines' => $lines, 'marks' => $marks] = $this->blocks($cell['blocks'] ?? null, $inner);
                 $cellH = intdiv($top, 2) + Metrics::lu($pad['top']) + $h + Metrics::lu($pad['bottom']) + ($bottom - intdiv($bottom, 2));
                 foreach ($marks as $id => $at) {
                     $rowMarks[$id] = $at;
@@ -453,12 +515,39 @@ final class BlockMeasurer
                 if ($gc['rowSpan'] === 1) {
                     $rowH = max($rowH, $cellH);
                 }
+                if ($gc['row'] === 0) {
+                    $over = max($over, $top - intdiv($top, 2));
+                }
+                if ($gc['row'] + $gc['rowSpan'] >= $n) {
+                    $under = max($under, intdiv($bottom, 2));
+                }
+                $cells[] = [
+                    'row' => $r, 'end' => min($n, $gc['row'] + $gc['rowSpan']), 'h' => $cellH, 'text' => intdiv($top, 2) + Metrics::lu($pad['top']),
+                    'valign' => $cell['valign'] ?? null, 'lines' => $lines, 'marks' => $marks,
+                ];
             }
             $rowOut[] = ['h' => $rowH, 'marks' => $rowMarks];
             $total += $rowH;
         }
 
-        return ['h' => $total, 'bottoms' => [], 'marks' => [], 'rows' => $rowOut];
+        // Where the text is when the table stands in a quote, which a page may cut.
+        $tops = [$over];
+        foreach ($rowOut as $row) {
+            $tops[] = end($tops) + $row['h'];
+        }
+        $lines = [];
+        $marks = [];
+        foreach ($cells as $c) {
+            $spare = max(0, $tops[$c['end']] - $tops[$c['row']] - $c['h']);
+            $at = $tops[$c['row']] + $c['text'] + match ($c['valign']) {
+                'center' => intdiv($spare, 2),
+                'bottom' => $spare,
+                default => 0,
+            };
+            $this->place(['h' => 0, 'lines' => $c['lines'], 'marks' => $c['marks']], $at, $lines, $marks);
+        }
+
+        return ['h' => $over + $total + $under, 'lines' => $lines, 'marks' => $marks, 'rows' => $rowOut];
     }
 
     /**
@@ -482,23 +571,18 @@ final class BlockMeasurer
     // ── Bands + footnotes ───────────────────────────────────────────────
 
     /**
-     * A header or footer's height: a one-line band (9pt at single spacing,
-     * one line per text line) or its blocks.
+     * A header or footer's height: a one-line band (9pt at body text's line
+     * height, one line per text line) or its blocks.
      *
      * @param  array<string, mixed>  $band
-     * @param  array{size: float, spaceAfter: float, width: int, contentPt: float, bold: bool, italic: bool, spaceBefore: float, lineHeight: float}  $ctx
+     * @param  array{width: int, contentPt: float, text: string, bold: bool}  $ctx
      */
     public function band(array $band, array $ctx): int
     {
         if (is_array($band['blocks'] ?? null)) {
-            $h = 0;
-            foreach ($band['blocks'] as $b) {
-                if (is_array($b) && ! in_array($b['type'] ?? null, ['pageBreak', 'chart'], true)) {
-                    $h += $this->block($b, $ctx)['h'];
-                }
-            }
+            $drawn = array_filter($band['blocks'], static fn ($b): bool => is_array($b) && ! in_array($b['type'] ?? null, ['pageBreak', 'chart'], true));
 
-            return $h;
+            return $this->blocks($drawn, $ctx)['h'];
         }
         $size = self::num($band['size'] ?? null, self::BAND_SIZE);
         $lines = 1;
@@ -508,28 +592,27 @@ final class BlockMeasurer
             }
         }
 
-        return $lines * $this->m->lineBox($size, Metrics::SINGLE_LINE);
+        return $lines * $this->m->lineBox($size, $this->look['paragraph']['lineHeight'] * Metrics::SINGLE_LINE);
     }
 
     /**
-     * One footnote at the foot of a page: its number (6.5pt, line-height 1,
-     * 2pt above) beside its blocks at 10pt with no space after, 3pt apart.
+     * One footnote at the foot of a page: its number (0.65 of the note's size,
+     * line-height 1, 2pt and the first line's own space above it) beside its blocks,
+     * 3pt apart.
      *
      * @param  array<string, mixed>  $footnote
-     * @param  array{size: float, spaceAfter: float, width: int, contentPt: float, bold: bool, italic: bool, spaceBefore: float, lineHeight: float}  $ctx
+     * @param  array{width: int, contentPt: float, text: string, bold: bool}  $ctx
      */
     public function footnote(int $id, array $footnote, array $ctx): int
     {
-        $numPt = self::FOOTNOTE_SIZE * 0.65;
+        $look = $this->look['footnote'];
+        $blocks = is_array($footnote['blocks'] ?? null) ? array_values($footnote['blocks']) : [];
+        $opening = is_array($blocks[0] ?? null) && ($blocks[0]['type'] ?? null) === 'paragraph' ? $blocks[0] : null;
+        $above = $opening !== null ? max(0.0, self::num($opening['spaceBefore'] ?? null, $look['spaceBefore'])) : 0.0;
+        $numPt = round($look['size'] * 0.65, 3);
         $numW = (int) ceil($this->m->textWidth((string) $id, $numPt, false, false) * 64);
-        $numH = $this->m->lineBox($numPt, 1.0) + Metrics::lu(2.0);
-        $inner = $this->inside('footnote', ['size' => self::FOOTNOTE_SIZE, 'spaceBefore' => 0.0, 'spaceAfter' => 0.0, 'lineHeight' => Metrics::DEFAULT_LINE_MULTIPLE, 'width' => $ctx['width'] - $numW - Metrics::lu(3.0)] + $ctx);
-        $h = 0;
-        foreach (is_array($footnote['blocks'] ?? null) ? $footnote['blocks'] : [] as $b) {
-            if (is_array($b)) {
-                $h += $this->block($b, $inner)['h'];
-            }
-        }
+        $numH = $this->m->lineBox($numPt, 1.0) + Metrics::lu(2.0 + $above);
+        $h = $this->blocks($blocks, ['text' => 'footnote', 'bold' => false, 'width' => $ctx['width'] - $numW - Metrics::lu(3.0)] + $ctx)['h'];
 
         return max($h, $numH);
     }

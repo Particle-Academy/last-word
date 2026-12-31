@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use LastWord\Agent;
+use LastWord\Layout\Metrics;
 use LastWord\Layout\Packer;
 use LastWord\Layout\PageLayout;
 use LastWord\Tests\Support\GeneratedLetterhead;
@@ -20,7 +21,7 @@ use LastWord\Tests\Support\GeneratedLetterhead;
  * The same bytes are in last-word-ui (tests/fixtures/viewer-agreement.json);
  * both pin this hash over LF-normalised content.
  */
-const LAYOUT_AGREEMENT_SHA256 = '6d1ea6f675d289ddc927fd8d27ae509373ef4fe10c10ab03eafec58c0a5eaa53';
+const LAYOUT_AGREEMENT_SHA256 = '423bbb319d57ef008513c1f74f72595f403d52ae98473fc8740a2525846231bf';
 
 function lw_agreement(): array
 {
@@ -132,3 +133,34 @@ it('packs the viewer\'s own measurements into the viewer\'s pages: the PHP packe
     expect(count($pages))->toBe($case['viewer']['pages'])
         ->and(array_map(static fn (array $p) => $p['fragments'][0]['item'] ?? null, $pages))->toBe($case['viewer']['pageStarts']);
 })->with(fn () => array_column(lw_agreement()['cases'], 'id'));
+
+it('gives a line box the height every measured one has', function () {
+    $data = json_decode((string) file_get_contents(dirname(__DIR__, 2) . '/resources/layout/carlito.json'), true, 512, JSON_THROW_ON_ERROR);
+    $metrics = Metrics::load();
+    $seen = 0;
+    foreach ($data['lineBoxes']['units'] as $multiple => $sizes) {
+        foreach ($sizes as $pt => $units) {
+            expect($metrics->lineBox((float) $pt, (float) $multiple))->toBe($units, "{$pt}pt at {$multiple}");
+            $seen++;
+        }
+    }
+    expect($seen)->toBeGreaterThan(200);
+});
+
+it('lets a heading say it does not stay with what follows', function () {
+    $heading = ['type' => 'heading', 'level' => 1, 'runs' => [['text' => 'Part']]];
+    $items = PageLayout::measure(['blocks' => [$heading, ['keepNext' => false] + $heading, ['keepNext' => true] + $heading]])['items'];
+
+    expect(array_column($items, 'keepNext'))->toBe([true, false, true]);
+});
+
+it('finds a footnote in a table in a quote, on its line', function () {
+    $cell = static fn (array $run): array => ['blocks' => [['type' => 'paragraph', 'runs' => [$run]]]];
+    $note = ['blocks' => [['type' => 'paragraph', 'runs' => [['text' => 'The note.']]]]];
+    $table = ['type' => 'table', 'rows' => [['cells' => [$cell(['text' => 'One'])]], ['cells' => [$cell(['text' => 'Two', 'footnote' => $note])]]]];
+    $item = PageLayout::measure(['blocks' => [['type' => 'quote', 'blocks' => [$table]]]])['items'][0];
+
+    expect($item['breakpoints'])->toHaveCount(1)
+        ->and($item['footnotes'])->toHaveCount(1)
+        ->and($item['footnotes'][0]['at'])->toBeGreaterThan($item['breakpoints'][0])->toBeLessThan($item['height']);
+});

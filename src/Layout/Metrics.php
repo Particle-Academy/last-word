@@ -17,8 +17,7 @@ use RuntimeException;
  *   sha256. Carlito is metric-compatible with Calibri, so these are Calibri's
  *   advances too (all printable ASCII and Latin-1, in all four styles).
  * - `lineBoxes`: the height of one line box in Chromium for a font size and a
- *   unitless line-height, MEASURED, because Blink's half-leading arithmetic
- *   rounds each side separately and no closed form reproduced it exactly.
+ *   unitless line-height, MEASURED: what the tests hold {@see lineBox()} to.
  *
  * Lengths follow Blink: vertical sizes are LayoutUnits (1/64 px, as ints).
  * A text advance is the font's advance at the font size truncated to 1/100 px
@@ -26,10 +25,8 @@ use RuntimeException;
  */
 final class Metrics
 {
-    /** The writer's default line spacing, as last-word-ui draws it: 1.08 x Word's single (1.17). */
+    /** Word's single line spacing, as last-word-ui draws it; a paragraph's `lineHeight` is a multiple of it. */
     public const SINGLE_LINE = 1.17;
-
-    public const DEFAULT_LINE_MULTIPLE = 259 / 240;
 
     private static ?self $instance = null;
 
@@ -44,9 +41,6 @@ final class Metrics
     private int $ascent;
 
     private int $descent;
-
-    /** @var array<string, array<string, int>> multiple => size => units */
-    private array $lineBoxes;
 
     /** @var array<string, mixed> */
     private array $provenance;
@@ -76,7 +70,6 @@ final class Metrics
         // Windows and Blink take the OS/2 win metrics; Carlito's hhea says the same.
         $this->ascent = (int) $regular['win']['ascent'];
         $this->descent = (int) $regular['win']['descent'];
-        $this->lineBoxes = $data['lineBoxes']['units'];
         $this->provenance = $data['provenance'];
     }
 
@@ -162,18 +155,12 @@ final class Metrics
 
     /**
      * One line box, in LayoutUnits, for text at `$pt` under a unitless CSS
-     * line-height `$multiple`. Measured where the table has it; elsewhere
-     * the nearest LayoutUnit to size x multiple.
+     * line-height `$multiple`, as Blink has it: the size as the nearest
+     * LayoutUnit, times the multiple, cut to a LayoutUnit.
      */
     public function lineBox(float $pt, float $multiple): int
     {
-        $m = sprintf('%.6f', $multiple);
-        $s = sprintf('%.1f', $pt);
-        if (isset($this->lineBoxes[$m][$s])) {
-            return (int) $this->lineBoxes[$m][$s];
-        }
-
-        return (int) floor(self::px($pt) * $multiple * 64 + 0.5);
+        return (int) floor(round(self::px($pt) * 64) * $multiple + 1e-6);
     }
 
     /** The font's ascent at `$pt`, rounded to a whole px as Blink does, in LayoutUnits. */
