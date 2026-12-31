@@ -17,6 +17,9 @@ final class SourceArchive
         'maxAttributes' => 256,
         // The namespace declarations in scope, added up over the elements and attributes of a file.
         'maxNamespaceLookups' => 250_000_000,
+        'maxStructureElements' => 500_000,
+        'maxStyles' => 5_000,
+        'maxTotalAttributes' => 250_000,
     ];
 
     private function __construct(
@@ -32,6 +35,8 @@ final class SourceArchive
 
     /** Their namespace lookups together. */
     private int $lookups = 0;
+
+    private ?XmlBudget $budget = null;
 
     public static function fromPath(string $path, array $limits = []): self
     {
@@ -150,13 +155,14 @@ final class SourceArchive
      * A part to be parsed as XML, or null when there is none.
      *
      * @throws ArchiveRefused when an element of it has more attributes than `maxAttributes`, or
-     *   it takes the file past `maxNamespaceLookups`: {@see TagLimit}
+     *                        it takes the file past `maxNamespaceLookups`: {@see TagLimit}
      */
     public function read(string $name): ?string
     {
         $part = $this->parts[$name] ?? null;
         if ($part !== null && ! isset($this->checked[$name])) {
             $this->lookups = TagLimit::check($part, $this->limits['maxAttributes'], $this->limits['maxNamespaceLookups'], $this->lookups);
+            ($this->budget ??= new XmlBudget($this->limits))->check($part, $name);
             $this->checked[$name] = true;
         }
 

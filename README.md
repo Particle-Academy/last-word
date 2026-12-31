@@ -46,6 +46,21 @@ command `template:convert`, call `convertTemplate()`. Templates wrap the refusal
 `TemplateException` (`getPrevious()` retains the cause). Local document/template file input is bounded to 64 MiB too. Archive
 checks do not promise support for every document XML construct.
 
+Before building XML trees, a read also bounds structure and style metadata across
+the parts it reads. The defaults are `maxStructureElements: 500_000`,
+`maxStyles: 5_000` and `maxTotalAttributes: 250_000`. Structure counts XML elements
+outside style metadata; styles, numbering, font tables and themes have the separate
+style budget. Namespace declarations count as attributes. Counts are conservative
+when malformed markup cannot be interpreted safely.
+
+For a document you trust, pass another positive integer through `read()`,
+`fromBytes()`, template options, `layout()` or `convertTemplate()`, for example:
+`Agent::read($contents, ['source' => 'bytes', 'maxStructureElements' => 1_000_000])`.
+A refusal uses the existing `ArchiveRefused` with reason `archive_limit`, and its
+`limit`, `max` and `actual` identify the budget to change. Each read starts a new
+budget; reading a cached part twice does not count its stored XML twice. Repeated
+content in the returned model still has its existing separate budget.
+
 Sister project to [`holy-sheet`](https://github.com/Particle-Academy/holy-sheet)
 (XLSX) and [`dark-slide`](https://github.com/Particle-Academy/dark-slide)
 (PPTX). The three share an "agent emits JSON, PHP writes a real Office

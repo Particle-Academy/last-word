@@ -631,7 +631,12 @@ PNG's image data goes into the PDF unchanged. fine-print's
   256 attributes on one XML element, or 250 million namespace lookups
   (declarations in scope, added up over its elements and attributes); for a file
   you trust, raise the one `limit` names: `Agent::read($docx, ['maxAttributes' => 1000])`
-  or `['maxNamespaceLookups' => 1_000_000_000]`. `toBytes()`, `write()`,
+  or `['maxNamespaceLookups' => 1_000_000_000]`. Reads also count XML before
+  building trees: `maxStructureElements` defaults to 500,000, `maxStyles` to
+  5,000, and `maxTotalAttributes` to 250,000 across the parts read. These are
+  positive integer options too; raise them only for a trusted file that needs
+  them. The refusal's `limit`, `max` and `actual` identify the budget.
+  `toBytes()`, `write()`,
   `layout()` and `convertTemplate($file, null, [...])` take them too.
   `catalog()`, `extract()` and `export()` do not: pass them the document you read.
 

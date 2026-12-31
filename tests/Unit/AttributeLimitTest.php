@@ -276,5 +276,6 @@ it('parses the relationships of the document once', function (): void {
     $part = alPieces([['<r', 1], [' xmlns:n#="u"', 200], ['>', 1], ['<n1:a/>', 500_000], ['</r>', 1]]);
     $bytes = alReplace(alFile('docx'), 'word/_rels/document.xml.rels', $part);
 
-    expect(alSeconds(static fn () => alRead($bytes)))->toBeLessThan(3 * alSeconds(static fn () => PartXml::textDom($part)));
+    // This timing control deliberately exceeds the default structure budget.
+    expect(alSeconds(static fn () => alRead($bytes, ['maxStructureElements' => 600_000])))->toBeLessThan(3 * alSeconds(static fn () => PartXml::textDom($part)));
 });

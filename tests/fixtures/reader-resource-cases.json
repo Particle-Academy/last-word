@@ -1,0 +1,139 @@
+[
+  {
+    "name": "structure across parts",
+    "parts": {
+      "one.xml": "<r><p/></r>",
+      "two.xml": "<r><p/></r>"
+    },
+    "limits": {
+      "maxStructureElements": 3
+    },
+    "expected": [
+      "archive_limit",
+      "maxStructureElements",
+      3,
+      4
+    ]
+  },
+  {
+    "name": "style file",
+    "parts": {
+      "word/styles.xml": "<styles><style/><style/></styles>"
+    },
+    "limits": {
+      "maxStyles": 2
+    },
+    "expected": [
+      "archive_limit",
+      "maxStyles",
+      2,
+      3
+    ]
+  },
+  {
+    "name": "numbering metadata",
+    "parts": {
+      "word/numbering.xml": "<numbering><n/><n/></numbering>"
+    },
+    "limits": {
+      "maxStyles": 2
+    },
+    "expected": [
+      "archive_limit",
+      "maxStyles",
+      2,
+      3
+    ]
+  },
+  {
+    "name": "theme metadata",
+    "parts": {
+      "word/theme/theme1.xml": "<theme><color/><color/></theme>"
+    },
+    "limits": {
+      "maxStyles": 2
+    },
+    "expected": [
+      "archive_limit",
+      "maxStyles",
+      2,
+      3
+    ]
+  },
+  {
+    "name": "automatic styles in content",
+    "parts": {
+      "content.xml": "<r><automatic-styles><s/></automatic-styles><p/></r>"
+    },
+    "limits": {
+      "maxStyles": 2,
+      "maxStructureElements": 2
+    },
+    "expected": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  {
+    "name": "quoted equals are one attribute",
+    "parts": {
+      "part.xml": "<r a=\"one=two=three\"><p b=\"value\"/></r>"
+    },
+    "limits": {
+      "maxTotalAttributes": 2
+    },
+    "expected": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  {
+    "name": "text markup is not structure",
+    "parts": {
+      "part.xml": "<r><!-- <fake/> --><![CDATA[<fake/>]]><?note <fake/>?></r>"
+    },
+    "limits": {
+      "maxStructureElements": 1
+    },
+    "expected": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  {
+    "name": "malformed quote cannot hide elements",
+    "parts": {
+      "part.xml": "<r a=\"open <p/><p/><p/></r>"
+    },
+    "limits": {
+      "maxStructureElements": 3
+    },
+    "expected": [
+      "archive_limit",
+      "maxStructureElements",
+      3,
+      4
+    ]
+  },
+  {
+    "name": "custom theme metadata",
+    "parts": {
+      "word/theme/custom.xml": "<theme><color/><color/></theme>"
+    },
+    "limits": {
+      "maxStyles": 2
+    },
+    "expected": [
+      "archive_limit",
+      "maxStyles",
+      2,
+      3
+    ]
+  }
+]
