@@ -1,5 +1,9 @@
 # Using particle-academy/last-word — guide for agents
 
+How an agent installs and uses this package in a consumer app. What the package
+is, is in [README.md](./README.md). Notes for working ON this repo's code are in
+[CONTRIBUTING.md](./CONTRIBUTING.md).
+
 ## Source selection belongs to the host
 
 For PHP's `read`, `fromBytes`, template conversion/styling and exchange, the app must pin `{"source":"bytes"}`
@@ -8,10 +12,6 @@ when it passes user-supplied contents. A trusted local file may use
 local guessing, but never selects a `scheme://` URL as a path. An upload or the
 model must never choose this setting. APIs that distinguish bytes from a path
 by their input type already avoid this guessing: pass bytes for contents.
-
-How an agent installs and uses this package in a consumer app. What the package
-is, is in [README.md](./README.md). Notes for working ON this repo's code are in
-[CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## Install
 

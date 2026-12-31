@@ -1,14 +1,5 @@
 # LastWord
 
-## Source selection belongs to the host
-
-For PHP's `read`, `fromBytes`, template conversion/styling and exchange, the app must pin `{"source":"bytes"}`
-when it passes user-supplied contents. A trusted local file may use
-`{"source":"path"}`; a missing explicit path is an error. Omission keeps legacy
-local guessing, but never selects a `scheme://` URL as a path. An upload or the
-model must never choose this setting. APIs that distinguish bytes from a path
-by their input type already avoid this guessing: pass bytes for contents.
-
 [![Fancified](art/fancified.svg)](https://particle.academy)
 
 PHP package for reading and writing word-processing documents (`.docx`)
@@ -28,6 +19,15 @@ emitted by an agent works verbatim on either backend.
 > with install commands and docs, alongside the rest of the kit. How an agent
 > installs and uses this package is in [AGENTS.md](https://github.com/Particle-Academy/last-word/blob/main/AGENTS.md).
 <!-- fancy-agents-note:end -->
+
+## Source selection belongs to the host
+
+For PHP's `read`, `fromBytes`, template conversion/styling and exchange, the app must pin `{"source":"bytes"}`
+when it passes user-supplied contents. A trusted local file may use
+`{"source":"path"}`; a missing explicit path is an error. Omission keeps legacy
+local guessing, but never selects a `scheme://` URL as a path. An upload or the
+model must never choose this setting. APIs that distinguish bytes from a path
+by their input type already avoid this guessing: pass bytes for contents.
 
 ## Why
 
