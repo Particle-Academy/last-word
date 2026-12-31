@@ -10,9 +10,13 @@ use ZipArchive;
 /** @internal Immutable, bounded reader input; retains opaque bytes and never extracts files. */
 final class SourceArchive
 {
+    /** The most attributes one XML element of a part may have, namespace declarations included. */
+    public const MAX_ATTRIBUTES = 256;
+
     private const DEFAULTS = [
         'maxArchiveBytes' => 67108864, 'maxEntries' => 16384, 'maxPartBytes' => 67108864,
         'maxExpandedBytes' => 268435456, 'maxCompressionRatio' => 1000,
+        'maxAttributes' => self::MAX_ATTRIBUTES,
     ];
 
     private function __construct(
@@ -20,7 +24,11 @@ final class SourceArchive
         private readonly array $parts,
         private readonly array $records = [],
         private readonly string $comment = '',
+        private readonly int $maxAttributes = self::MAX_ATTRIBUTES,
     ) {}
+
+    /** @var array<string, true> the parts {@see read()} has checked */
+    private array $checked = [];
 
     public static function fromPath(string $path, array $limits = []): self
     {
@@ -63,7 +71,7 @@ final class SourceArchive
         }
         [$records, $comment] = self::index($bytes, $limits);
 
-        return self::decode($bytes, $records, $comment, $tempDir);
+        return self::decode($bytes, $records, $comment, $tempDir, $limits['maxAttributes']);
     }
 
     private static function limits(array $limits): array
@@ -77,7 +85,7 @@ final class SourceArchive
         return $limits + self::DEFAULTS;
     }
 
-    private static function decode(string $bytes, array $records, string $comment, ?string $tempDir): self
+    private static function decode(string $bytes, array $records, string $comment, ?string $tempDir, int $maxAttributes): self
     {
         $directory = $tempDir ?? sys_get_temp_dir();
         if (! is_dir($directory) || ! is_writable($directory)) {
@@ -110,7 +118,7 @@ final class SourceArchive
                 $parts[$record['name']] = $part;
             }
 
-            return new self($bytes, $parts, $records, $comment);
+            return new self($bytes, $parts, $records, $comment, $maxAttributes);
         } finally {
             if ($opened) {
                 $zip->close();
@@ -135,7 +143,24 @@ final class SourceArchive
         return array_map(static fn ($name): string => (string) $name, array_keys($this->parts));
     }
 
+    /**
+     * A part to be parsed as XML, or null when there is none.
+     *
+     * @throws ArchiveRefused when an element of it has more attributes than `maxAttributes`
+     */
     public function read(string $name): ?string
+    {
+        $part = $this->parts[$name] ?? null;
+        if ($part !== null && ! isset($this->checked[$name])) {
+            TagLimit::check($part, $this->maxAttributes);
+            $this->checked[$name] = true;
+        }
+
+        return $part;
+    }
+
+    /** A part that nothing parses, such as a picture. */
+    public function raw(string $name): ?string
     {
         return $this->parts[$name] ?? null;
     }

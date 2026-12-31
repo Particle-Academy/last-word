@@ -392,6 +392,7 @@ final class DocxReader
         private bool $refuseTrackedChanges = false,
         private bool $preserveTrackedChanges = false,
         private int $maxRepeatedBytes = self::MAX_REPEATED_BYTES,
+        private int $maxAttributes = SourceArchive::MAX_ATTRIBUTES,
     ) {
     }
 
@@ -1741,7 +1742,7 @@ final class DocxReader
     /** Read only verified payloads; archive validation precedes XML parsing. */
     private function openArchive(string $bytes): string
     {
-        $zip = SourceArchive::open($bytes, tempDir: $this->tempDir);
+        $zip = SourceArchive::open($bytes, ['maxAttributes' => $this->maxAttributes], $this->tempDir);
         $this->sourceKind = OfficeTemplate::kind($zip);
         $documentXml = $zip->read('word/document.xml');
         if ($documentXml === null) {
@@ -1783,7 +1784,7 @@ final class DocxReader
                 $this->bandParts[substr($name, strlen('word/'))] = $zip->read($name);
             }
             if (str_starts_with($name, 'word/media/')) {
-                $this->media[substr($name, strlen('word/'))] = $zip->read($name);
+                $this->media[substr($name, strlen('word/'))] = $zip->raw($name);
             }
         }
 

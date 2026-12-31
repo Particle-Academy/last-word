@@ -23,9 +23,11 @@ emitted by an agent works verbatim on either backend.
 ## Why
 
 DOCX, ODT and template archives enforce limits of 64 MiB input/part, 256 MiB
-expanded data, 16,384 members and 1000:1 expansion. Corrupt, duplicate, unsafe
-or unsupported entries raise `LastWord\Exceptions\ArchiveRefused` with a constant
-`reason`. Templates wrap it in `TemplateException` (`getPrevious()` retains the
+expanded data, 16,384 members, 1000:1 expansion and 256 attributes on one XML
+element. Corrupt, duplicate, unsafe or unsupported entries raise
+`LastWord\Exceptions\ArchiveRefused` with a constant `reason`. The option `maxAttributes`
+raises the last of them: `Agent::read($file, ['maxAttributes' => 1000])`; `toBytes()`,
+`write()`, `layout()` and `convertTemplate()` take it too. Templates wrap it in `TemplateException` (`getPrevious()` retains the
 cause). Local document/template file input is bounded to 64 MiB too. Archive
 checks do not promise support for every document XML construct.
 

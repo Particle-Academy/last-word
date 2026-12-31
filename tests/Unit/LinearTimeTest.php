@@ -86,7 +86,7 @@ function ltTableStyles(int $n, callable $part, string $first = ''): string
 }
 
 it('reads a document in the time its length takes, whatever its styles are', function (string $bytes): void {
-    $doc = ltWithin(fn () => Agent::read($bytes));
+    $doc = ltWithin(fn () => Agent::read($bytes, ['maxAttributes' => 5000]));
 
     expect(Agent::validate($doc))->toBe([])->and($doc['blocks'])->not->toBe([]);
 })->with([

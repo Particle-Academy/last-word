@@ -618,7 +618,10 @@ PNG's image data goes into the PDF unchanged. fine-print's
   it yet.
 - **Archive limits:** inputs over the documented size, member and expansion
   limits raise `LastWord\Exceptions\ArchiveRefused` with a constant `reason`
-  (wrapped in `TemplateException` for templates).
+  (wrapped in `TemplateException` for templates). So does a file with more than
+  256 attributes on one XML element; for a file you trust, raise that:
+  `Agent::read($docx, ['maxAttributes' => 1000])`. `toBytes()`, `write()`,
+  `layout()` and `convertTemplate($file, null, [...])` take it too.
 
 ## When you build with this kit
 

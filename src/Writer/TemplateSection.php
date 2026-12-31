@@ -365,7 +365,7 @@ final class TemplateSection
             $from = self::resolve($base, $rel['target']);
             if (! isset($mediaNames[$from])) {
                 $ext = strtolower((string) pathinfo($from, PATHINFO_EXTENSION));
-                $bytes = $zip->read($from);
+                $bytes = $zip->raw($from);
                 if ($bytes === null) {
                     throw new TemplateException("An image in the template's {$kind} is missing from the package.");
                 }
@@ -379,7 +379,7 @@ final class TemplateSection
                 $mediaNames[$from] = 'word/media/template' . (count($mediaNames) + 1) . '.' . $ext;
             }
             $media ??= [];
-            $media[$mediaNames[$from]] = (string) $zip->read($from);
+            $media[$mediaNames[$from]] = (string) $zip->raw($from);
             $out .= '<Relationship Id="' . self::attr($id) . '" Type="' . self::REL_PREFIX . 'image" Target="' . self::attr(substr($mediaNames[$from], strlen('word/'))) . '"/>';
         }
 

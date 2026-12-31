@@ -231,7 +231,7 @@ final class PartXml
             if ($close === null) {
                 return strcasecmp(substr($xml, $at, 9), '<!DOCTYPE') === 0;
             }
-            $end = strpos($xml, $close, $at);
+            $end = strpos($xml, $close, $at + ($close === '-->' ? 4 : 2)); // `<!-->` does not end itself
             if ($end === false) {
                 return false;
             }
