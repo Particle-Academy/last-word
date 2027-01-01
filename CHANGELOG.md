@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Security
+
+- A small crafted document could consume far more memory or time than
+  its size suggests. Additional content now shares the existing repeated-byte
+  budget across DOCX, ODT and legacy DOC; ODT and DOC refuse a file that
+  exceeds it. Repeated metadata lookups avoid unnecessary work. Stored
+  first uses remain unchanged. **Consumer action:** upgrade if you read
+  documents from other people; raise a limit only for trusted files
+  after measuring them.
+
 ## [0.26.0] - 2026-12-31
 
 ### Security

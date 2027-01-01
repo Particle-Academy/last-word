@@ -370,7 +370,10 @@ final class Agent
      * A header, footer, footnote or chart a .docx shows more than once is a copy in
      * the model each time. The copies after the first may add `maxRepeatedBytes`
      * together (20,000,000 by default), counted as JSON without image data; past it
-     * they are left out and counted in `unrepresented`.
+     * they are left out and counted in `unrepresented`. Derived chart text shares
+     * that budget. ODT additionally counts copied rows/cells and explicit spaces;
+     * legacy DOC counts repeated source bytes and additional record shells. Those
+     * two formats refuse the file with ArchiveRefused/maxRepeatedBytes past it.
      *
      * A .docx or .odt with more than `maxAttributes` attributes (256 by default) on one XML
      * element is refused, and so is one with more than `maxNamespaceLookups` namespace lookups
@@ -413,11 +416,11 @@ final class Agent
 
         return self::withinNesting(self::withoutDanglingLinks(match ($format = Format::detect($bytes)) {
             Format::DOCX => (new DocxReader(refuseTrackedChanges: $refuse, preserveTrackedChanges: $preserve, maxRepeatedBytes: $repeated, archiveLimits: $limits))->read($bytes),
-            Format::ODT => (new OdtReader($limits))->read($bytes),
+            Format::ODT => (new OdtReader($limits, $repeated))->read($bytes),
             Format::RTF => (new RtfReader())->read($bytes),
             // A compound file: DocReader reads a Word document and names anything
             // else (.xls, .ppt, .msg) itself, because only the container knows.
-            Format::DOC => (new DocReader())->read($bytes),
+            Format::DOC => (new DocReader($repeated))->read($bytes),
             Format::UNKNOWN => throw new UnsupportedFormatException(
                 Format::UNKNOWN,
                 'Agent::read() could not recognise these bytes as a document. '

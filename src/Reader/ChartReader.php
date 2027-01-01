@@ -39,8 +39,15 @@ final class ChartReader
     /**
      * @return array{option: array<string, mixed>, numberFormat: ?string}|null
      */
-    public static function read(string $xml): ?array
+    public static function read(string $xml, ?callable $takeBytes = null): ?array
     {
+        $left = DocxReader::MAX_REPEATED_BYTES;
+        $takeBytes ??= static function (int $bytes) use (&$left): bool {
+            if ($bytes > $left) return false;
+            $left -= $bytes;
+
+            return true;
+        };
         $dom = PartXml::textDom($xml);
         if ($dom === null || $dom->documentElement === null) {
             return null;
@@ -75,7 +82,14 @@ final class ChartReader
 
         $series = [];
         foreach ($sers as $idx => $ser) {
-            $series[] = self::series($ser, $idx, $kind, $stacked, $categories);
+            $one = self::series($ser, $idx, $kind, $stacked, $categories);
+            if ($kind === 'pie') {
+                $needed = 0;
+                foreach ($one['data'] as $point) $needed += strlen($point['name'] ?? '');
+                $stored = self::child($ser, 'cat')?->textContent ?? '';
+                if ($needed > strlen($stored) && !$takeBytes($needed - strlen($stored))) return null;
+            }
+            $series[] = $one;
         }
 
         $option = [];

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LastWord\Reader\Doc;
 
 use LastWord\Exceptions\UnsupportedFormatException;
+use LastWord\Exceptions\ArchiveRefused;
 use RuntimeException;
 
 /**
@@ -94,7 +95,13 @@ final class WordBinary
     /** @var array<int, array{0: int, 1: int}> FibRgFcLcb97 index → [fc, lcb] */
     private array $fcLcb = [];
 
-    public function __construct(CompoundFile $file)
+    private int $copiedBytes = 0;
+
+    private ?string $seenBytes = null;
+
+    private bool $repeatedCharacter = false;
+
+    public function __construct(CompoundFile $file, private readonly int $maxRepeatedBytes = 20_000_000)
     {
         $document = $file->stream('WordDocument');
         if ($document === null) {
@@ -112,6 +119,7 @@ final class WordBinary
         $this->table = $table;
 
         $this->readPieces();
+        $this->countCopies();
         $this->readStyles();
         $this->paragraphRuns = $this->readFkps(13, true);
         $this->characterRuns = $this->readFkps(12, false);
@@ -143,8 +151,10 @@ final class WordBinary
                 if ($piece['compressed']) {
                     $fc = $piece['fc'] + ($cp - $piece['cpStart']);
                     if ($fc >= strlen($this->document)) {
+                        $this->repeatedCharacter = false;
                         return;
                     }
+                    $this->visit($fc, 1);
                     yield $cp => ['char' => self::cp1252(ord($this->document[$fc])), 'fc' => $fc];
 
                     continue;
@@ -152,8 +162,10 @@ final class WordBinary
 
                 $fc = $piece['fc'] + 2 * ($cp - $piece['cpStart']);
                 if ($fc + 2 > strlen($this->document)) {
+                    $this->repeatedCharacter = false;
                     return;
                 }
+                $this->visit($fc, 2);
                 $unit = self::u16($this->document, $fc);
 
                 if ($pairedLow) {
@@ -174,6 +186,64 @@ final class WordBinary
                 yield $cp => ['char' => self::utf8($unit), 'fc' => $fc];
             }
         }
+        // Final assembly after the stream adds no further source use.
+        $this->repeatedCharacter = false;
+    }
+
+    /** Additional readable source uses are counted before producing any characters. */
+    private function countCopies(): void
+    {
+        $ranges = [];
+        $total = 0;
+        $length = strlen($this->document);
+        foreach ($this->pieces as $piece) {
+            $wanted = max(0, min($piece['cpEnd'], $this->textLength) - $piece['cpStart']);
+            $width = $piece['compressed'] ? 1 : 2;
+            $count = min($wanted, intdiv(max(0, $length - $piece['fc']), $width));
+            if ($count > 0) {
+                $bytes = $count * $width;
+                $ranges[] = [$piece['fc'], $piece['fc'] + $bytes];
+                $total += $bytes;
+            }
+            if ($count < $wanted) break;
+        }
+        sort($ranges);
+        $end = 0;
+        $unique = 0;
+        foreach ($ranges as [$first, $last]) {
+            $unique += max(0, $last - max($first, $end));
+            $end = max($end, $last);
+        }
+        $this->copyBytes($total - $unique);
+        if ($this->copiedBytes > 0) $this->seenBytes = str_repeat("\0", intdiv($length + 7, 8));
+    }
+
+    private function visit(int $offset, int $width): void
+    {
+        $this->repeatedCharacter = false;
+        if ($this->seenBytes === null) return;
+        for ($i = $offset; $i < $offset + $width; $i++) {
+            $slot = intdiv($i, 8);
+            $mask = 1 << ($i % 8);
+            $value = ord($this->seenBytes[$slot]);
+            $this->repeatedCharacter = $this->repeatedCharacter || ($value & $mask) !== 0;
+            $this->seenBytes[$slot] = chr($value | $mask);
+        }
+    }
+
+    /** The shell of an additional model or temporary record, without already-counted children. */
+    public function copyRecord(array $record): void
+    {
+        if (!$this->repeatedCharacter) return;
+        $this->copyBytes(strlen((string) json_encode($record, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS | JSON_INVALID_UTF8_SUBSTITUTE)));
+    }
+
+    private function copyBytes(int $bytes): void
+    {
+        if ($bytes > $this->maxRepeatedBytes - $this->copiedBytes) {
+            throw ArchiveRefused::overLimit('maxRepeatedBytes', $this->maxRepeatedBytes, $this->maxRepeatedBytes === PHP_INT_MAX ? PHP_INT_MAX : $this->maxRepeatedBytes + 1);
+        }
+        $this->copiedBytes += $bytes;
     }
 
     /**

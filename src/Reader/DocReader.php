@@ -68,6 +68,8 @@ final class DocReader
 
     private WordBinary $word;
 
+    public function __construct(private readonly int $maxRepeatedBytes = 20_000_000) {}
+
     /** @return array<string, mixed> */
     public function read(string $bytes): array
     {
@@ -76,7 +78,7 @@ final class DocReader
             throw self::notWord($file);
         }
 
-        $word = new WordBinary($file);
+        $word = new WordBinary($file, $this->maxRepeatedBytes);
         $this->word = $word;
 
         foreach ($word->characters() as $character) {
@@ -92,13 +94,24 @@ final class DocReader
         return ['blocks' => $this->blocks];
     }
 
+    private function record(array &$into, array $record): void
+    {
+        $shell = $record;
+        foreach ($shell as $key => $value) {
+            if ($key === 'text') $shell[$key] = '';
+            elseif (is_array($value) && $key !== 'flags') $shell[$key] = [];
+        }
+        $this->word->copyRecord($shell);
+        $into[] = $record;
+    }
+
     private function consume(WordBinary $word, string $char, int $fc): void
     {
         switch ($char) {
             case "\x13": // field begin
                 // A field without a target of its own shows the one of the field around it.
                 $around = $this->fields === [] ? null : $this->fields[count($this->fields) - 1]['link'];
-                $this->fields[] = ['instruction' => '', 'inResult' => false, 'link' => $around];
+                $this->record($this->fields, ['instruction' => '', 'inResult' => false, 'link' => $around]);
 
                 return;
             case "\x14": // field separator: instruction done, result follows
@@ -136,7 +149,7 @@ final class DocReader
                 $this->endParagraph($word->paragraphAt($fc), null);
                 $this->flushLists();
                 $this->flushTable();
-                $this->blocks[] = ['type' => 'pageBreak'];
+                $this->record($this->blocks, ['type' => 'pageBreak']);
 
                 return;
             case "\x0B": // line break inside a paragraph
@@ -174,7 +187,7 @@ final class DocReader
 
             return;
         }
-        $this->runs[] = ['text' => $text, 'flags' => $flags, 'link' => $link];
+        $this->record($this->runs, ['text' => $text, 'flags' => $flags, 'link' => $link]);
     }
 
     /**
@@ -199,7 +212,7 @@ final class DocReader
                 if ($props['header']) {
                     $row = ['header' => true, ...$row];
                 }
-                $this->tableRows[] = $row;
+                $this->record($this->tableRows, $row);
                 $this->rowCells = [];
                 $this->cellBlocks = [];
 
@@ -207,10 +220,10 @@ final class DocReader
             }
 
             if ($hasText) {
-                $this->cellBlocks[] = ['type' => 'paragraph', 'runs' => $runs];
+                $this->record($this->cellBlocks, ['type' => 'paragraph', 'runs' => $runs]);
             }
             if ($mark === 'cell') {
-                $this->rowCells[] = ['blocks' => $this->cellBlocks];
+                $this->record($this->rowCells, ['blocks' => $this->cellBlocks]);
                 $this->cellBlocks = [];
             }
 
@@ -224,13 +237,13 @@ final class DocReader
         }
 
         if ($props['ilfo'] > 0 && $props['ilfo'] !== self::ILFO_NOT_A_LIST) {
-            $this->listEntries[] = [
+            $this->record($this->listEntries, [
                 'ilvl' => $props['ilvl'],
                 // Orderedness is the list's, read at its top level, as DocxReader
                 // reads a numbering definition.
                 'ordered' => $this->word->listIsOrdered($props['ilfo'], 0),
                 'runs' => $runs,
-            ];
+            ]);
 
             return;
         }
@@ -238,15 +251,15 @@ final class DocReader
         $this->flushLists();
 
         $level = $this->word->headingLevel($props['istd']);
-        $this->blocks[] = $level !== null
+        $this->record($this->blocks, $level !== null
             ? ['type' => 'heading', 'level' => min(6, $level), 'runs' => $runs]
-            : ['type' => 'paragraph', 'runs' => $runs];
+            : ['type' => 'paragraph', 'runs' => $runs]);
     }
 
     private function flushLists(): void
     {
         if ($this->listEntries !== []) {
-            array_push($this->blocks, ...Structure::lists($this->listEntries));
+            foreach (Structure::lists($this->listEntries) as $list) $this->record($this->blocks, $list);
             $this->listEntries = [];
         }
     }
@@ -257,10 +270,10 @@ final class DocReader
             return;
         }
         if ($this->rowCells !== []) {
-            $this->tableRows[] = ['cells' => $this->rowCells];
+            $this->record($this->tableRows, ['cells' => $this->rowCells]);
         }
         if ($this->tableRows !== []) {
-            $this->blocks[] = ['type' => 'table', 'rows' => $this->tableRows];
+            $this->record($this->blocks, ['type' => 'table', 'rows' => $this->tableRows]);
         }
         $this->tableRows = null;
         $this->rowCells = [];

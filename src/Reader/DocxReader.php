@@ -1270,20 +1270,40 @@ final class DocxReader
      */
     private static function weight(array $copy): int
     {
-        $bare = static function (array $node) use (&$bare): array {
-            if (($node['type'] ?? null) === 'image') {
-                unset($node['src']);
-            }
-            foreach ($node as $key => $value) {
-                if (is_array($value)) {
-                    $node[$key] = $bare($value);
-                }
+        $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR;
+        $strings = [];
+        $scalar = static function (mixed $value) use (&$strings, $flags): int {
+            if (is_string($value)) {
+                return $strings[$value] ??= strlen((string) json_encode($value, $flags, 4096));
             }
 
-            return $node;
+            return strlen((string) json_encode($value, $flags, 4096));
+        };
+        // Count the same JSON without allocating a serialized copy of the model.
+        $measure = static function (mixed $node) use (&$measure, $scalar): int {
+            if (!is_array($node)) {
+                return $scalar($node);
+            }
+            $list = array_is_list($node);
+            $image = ($node['type'] ?? null) === 'image';
+            $bytes = 2;
+            $first = true;
+            foreach ($node as $key => $value) {
+                if ($image && $key === 'src') {
+                    continue;
+                }
+                $bytes += $first ? 0 : 1;
+                $first = false;
+                if (!$list) {
+                    $bytes += $scalar((string) $key) + 1;
+                }
+                $bytes += $measure($value);
+            }
+
+            return $bytes;
         };
 
-        return strlen((string) json_encode($bare($copy), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR, 4096));
+        return $measure($copy);
     }
 
     /**
@@ -5383,7 +5403,7 @@ final class DocxReader
         $again = array_key_exists($target, $this->chartsRead);
         if (!$again) { // null, a chart that cannot be read, is remembered too
             $xml = $this->chartParts[$target] ?? null;
-            $this->chartsRead[$target] = is_string($xml) ? ChartReader::read($xml) : null;
+            $this->chartsRead[$target] = is_string($xml) ? ChartReader::read($xml, fn (int $bytes): bool => $this->repeats($bytes)) : null;
         }
         $read = $this->chartsRead[$target];
         if ($read === null) {

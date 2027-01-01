@@ -11,6 +11,7 @@ use DOMText;
 use LastWord\Archive\OfficeTemplate;
 use LastWord\Archive\PartXml;
 use LastWord\Archive\SourceArchive;
+use LastWord\Exceptions\ArchiveRefused;
 use LastWord\Schema\Schema;
 use RuntimeException;
 
@@ -64,6 +65,18 @@ final class OdtReader
 
     private int $repeatedCells = 0;
 
+    private int $repeatedBytes = 0;
+
+    /** @var array<string, array{parent: string, values: array<string, ?bool>}> */
+    private array $ownStyles = [];
+
+    /** @var array<string, array<string, array{?bool, int}>> */
+    private array $styleProperties = [];
+
+    private array $breakProperties = [];
+
+    private array $orderedStyles = [];
+
     private string $sourceKind = OfficeTemplate::DOCUMENT;
 
     /** @var array<string, DOMElement> automatic styles from content.xml, by name */
@@ -72,7 +85,7 @@ final class OdtReader
     /** @var array<string, DOMElement> list styles from content.xml and styles.xml, by name */
     private array $listStyles = [];
 
-    public function __construct(private readonly array $archiveLimits = []) {}
+    public function __construct(private readonly array $archiveLimits = [], private readonly int $maxRepeatedBytes = DocxReader::MAX_REPEATED_BYTES) {}
 
     /** @return array<string,mixed> */
     public function read(string $bytes): array
@@ -83,6 +96,11 @@ final class OdtReader
         $this->automaticStyles = [];
         $this->listStyles = [];
         $this->repeatedCells = 0;
+        $this->repeatedBytes = 0;
+        $this->ownStyles = [];
+        $this->styleProperties = [];
+        $this->breakProperties = [];
+        $this->orderedStyles = [];
         $this->indexStyles($content, true);
         $styles = self::parse($parts['styles.xml'] ?? null, 'styles.xml', false);
         if ($styles !== null) {
@@ -192,57 +210,98 @@ final class OdtReader
      */
     private function flags(string $styleName): array
     {
+        $found = [];
+        foreach (['bold', 'italic', 'underline', 'strike'] as $rank => $key) {
+            [$value, $distance] = $this->styleProperty($styleName, $key);
+            if ($value === true) $found[] = [$key, $distance, $rank];
+        }
+        // Keep the original nearest-declaration order as well as its values.
+        usort($found, static fn (array $a, array $b): int => ($a[1] <=> $b[1]) ?: ($a[2] <=> $b[2]));
         $flags = [];
+        foreach ($found as [$key]) $flags[$key] = true;
+
+        return $flags;
+    }
+
+    /** @return array{?bool, int} value and distance to its nearest declaration */
+    private function styleProperty(string $name, string $key): array
+    {
+        $path = [];
         $seen = [];
-        while ($styleName !== '' && isset($this->automaticStyles[$styleName]) && ! isset($seen[$styleName])) {
-            $seen[$styleName] = true;
-            $style = $this->automaticStyles[$styleName];
-            $props = self::child($style, 'text-properties');
-            if ($props !== null) {
-                $weight = $props->getAttribute('fo:font-weight');
-                if ($weight !== '' && ! isset($flags['bold'])) {
-                    $flags['bold'] = $weight === 'bold' || (is_numeric($weight) && (int) $weight >= 600);
-                }
-                $italic = $props->getAttribute('fo:font-style');
-                if ($italic !== '' && ! isset($flags['italic'])) {
-                    $flags['italic'] = $italic === 'italic' || $italic === 'oblique';
-                }
-                $underline = $props->getAttribute('style:text-underline-style');
-                if ($underline !== '' && ! isset($flags['underline'])) {
-                    $flags['underline'] = $underline !== 'none';
-                }
-                $strike = $props->getAttribute('style:text-line-through-style');
-                if ($strike !== '' && ! isset($flags['strike'])) {
-                    $flags['strike'] = $strike !== 'none';
-                }
+        $answer = [null, 0];
+        while (isset($this->automaticStyles[$name]) && !isset($seen[$name])) {
+            if (array_key_exists($key, $this->styleProperties[$name] ?? [])) {
+                $answer = $this->styleProperties[$name][$key];
+                break;
             }
-            $styleName = $style->getAttribute('style:parent-style-name');
+            $seen[$name] = true;
+            if (!isset($this->ownStyles[$name])) {
+                $style = $this->automaticStyles[$name];
+                $props = self::child($style, 'text-properties');
+                $weight = $props?->getAttribute('fo:font-weight') ?? '';
+                $italic = $props?->getAttribute('fo:font-style') ?? '';
+                $underline = $props?->getAttribute('style:text-underline-style') ?? '';
+                $strike = $props?->getAttribute('style:text-line-through-style') ?? '';
+                $this->ownStyles[$name] = ['parent' => $style->getAttribute('style:parent-style-name'), 'values' => [
+                    'bold' => $weight === '' ? null : ($weight === 'bold' || (is_numeric($weight) && (int) $weight >= 600)),
+                    'italic' => $italic === '' ? null : in_array($italic, ['italic', 'oblique'], true),
+                    'underline' => $underline === '' ? null : $underline !== 'none',
+                    'strike' => $strike === '' ? null : $strike !== 'none',
+                ]];
+            }
+            $value = $this->ownStyles[$name]['values'][$key];
+            if ($value !== null) {
+                $answer = $this->styleProperties[$name][$key] = [$value, 0];
+                break;
+            }
+            $path[] = $name;
+            $name = $this->ownStyles[$name]['parent'];
+        }
+        foreach (array_reverse($path) as $entry) {
+            $answer = [$answer[0], $answer[0] === null ? 0 : $answer[1] + 1];
+            $this->styleProperties[$entry][$key] = $answer;
         }
 
-        return array_filter($flags);
+        return $answer;
+    }
+
+    private static function copyBytes(array $value): int
+    {
+        return strlen((string) json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR, 4096));
+    }
+
+    private function repeatBytes(int $bytes): void
+    {
+        if ($bytes > $this->maxRepeatedBytes - $this->repeatedBytes) {
+            throw ArchiveRefused::overLimit('maxRepeatedBytes', $this->maxRepeatedBytes, $this->maxRepeatedBytes === PHP_INT_MAX ? PHP_INT_MAX : $this->maxRepeatedBytes + 1);
+        }
+        $this->repeatedBytes += $bytes;
     }
 
     private function breaks(string $styleName, string $attribute): bool
     {
+        if (isset($this->breakProperties[$styleName][$attribute])) return $this->breakProperties[$styleName][$attribute];
         $style = $this->automaticStyles[$styleName] ?? null;
-        $props = $style !== null ? self::child($style, 'paragraph-properties') : null;
+        if ($style === null) return false;
+        $props = self::child($style, 'paragraph-properties');
 
-        return $props !== null && $props->getAttribute($attribute) === 'page';
+        return $this->breakProperties[$styleName][$attribute] = $props !== null && $props->getAttribute($attribute) === 'page';
     }
 
     private function listIsOrdered(string $listStyleName): bool
     {
+        if (isset($this->orderedStyles[$listStyleName])) return $this->orderedStyles[$listStyleName];
         $style = $this->listStyles[$listStyleName] ?? null;
         if ($style === null) {
             return false;
         }
         foreach ($style->childNodes as $level) {
             if ($level instanceof DOMElement && $level->getAttribute('text:level') === '1') {
-                return self::local($level) === 'list-level-style-number';
+                return $this->orderedStyles[$listStyleName] = self::local($level) === 'list-level-style-number';
             }
         }
 
-        return false;
+        return $this->orderedStyles[$listStyleName] = false;
     }
 
     // ─── Blocks ───────────────────────────────────────────────────────────
@@ -377,7 +436,9 @@ final class OdtReader
                     }
                     $repeat = max(1, min((int) $cell->getAttribute('table:number-columns-repeated'), self::MAX_REPEAT));
                     $cells[] = $out;
+                    $copyBytes = $repeat > 1 ? self::copyBytes($out) : 0;
                     for ($i = 1; $i < $repeat && $this->repeatedCells < self::MAX_REPEATED_CELLS; $i++) {
+                        $this->repeatBytes($copyBytes);
                         $cells[] = $out;
                         $this->repeatedCells++;
                     }
@@ -388,7 +449,9 @@ final class OdtReader
                 $hasContent = trim(implode('', array_map(static fn (array $c): string => json_encode($c['blocks']) ?: '', $cells))) !== str_repeat('[]', count($cells));
                 $repeat = $hasContent ? max(1, min((int) $node->getAttribute('table:number-rows-repeated'), self::MAX_REPEAT)) : 1;
                 $rows[] = $row;
+                $copyBytes = $repeat > 1 ? self::copyBytes($row) : 0;
                 for ($i = 1; $i < $repeat && $this->repeatedCells < self::MAX_REPEATED_CELLS; $i++) {
+                    $this->repeatBytes($copyBytes);
                     $rows[] = $row;
                     $this->repeatedCells += max(1, count($cells));
                 }
@@ -460,6 +523,7 @@ final class OdtReader
                     break;
                 case 's':
                     $count = max(1, min((int) ($child->getAttribute('text:c') ?: '1'), self::MAX_REPEAT));
+                    $this->repeatBytes($count - 1);
                     self::push($out, str_repeat(' ', $count), $flags, $link, false);
                     break;
                 case 'tab':
