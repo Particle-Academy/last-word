@@ -30,11 +30,14 @@ final class Guard
         }
         $n = 0;
         $out = preg_replace(self::INVISIBLE, '', $s, -1, $n);
+        if ($out === null) {
+            $out = self::withoutInvisible($s, $n);
+        }
         if ($n > 0) {
             $this->counts[self::RULE] = ($this->counts[self::RULE] ?? 0) + $n;
         }
 
-        return $out ?? $s;
+        return $out;
     }
 
     /** @return array<string, int> rule => count */
@@ -50,4 +53,62 @@ final class Guard
             $report->finding($rule, $n);
         }
     }
+
+    /** Same characters and maximal-run count, without the pattern engine. */
+    private static function withoutInvisible(string $text, int &$count): string
+    {
+        $map = self::invisibleMap();
+        $out = '';
+        $inside = false;
+        $count = 0;
+        $length = strlen($text);
+        for ($at = 0; $at < $length;) {
+            // strip() has already replaced invalid UTF-8; each step is one character.
+            $byte = ord($text[$at]);
+            $width = $byte < 0x80 ? 1 : ($byte < 0xE0 ? 2 : ($byte < 0xF0 ? 3 : 4));
+            $character = substr($text, $at, $width);
+            $at += $width;
+            if (isset($map[$character])) {
+                if (! $inside) {
+                    $count++;
+                }
+                $inside = true;
+            } else {
+                $inside = false;
+                $out .= $character;
+            }
+        }
+
+        return $out;
+    }
+
+    /** Derive byte keys from INVISIBLE's fixed code-point atoms/ranges, without regex. */
+    private static function invisibleMap(): array
+    {
+        static $map = null;
+        if ($map !== null) {
+            return $map;
+        }
+        $map = [];
+        $atoms = explode('\\x{', substr(self::INVISIBLE, 2, -4));
+        array_shift($atoms);
+        for ($i = 0; $i < count($atoms); $i++) {
+            [$hex, $after] = explode('}', $atoms[$i], 2);
+            $first = $last = (int) hexdec($hex);
+            if ($after === '-') {
+                $last = (int) hexdec(explode('}', $atoms[++$i], 2)[0]);
+            }
+            for ($point = $first; $point <= $last; $point++) {
+                $character = $point < 0x800
+                    ? chr(0xC0 | ($point >> 6)).chr(0x80 | ($point & 63))
+                    : ($point < 0x10000
+                        ? chr(0xE0 | ($point >> 12)).chr(0x80 | (($point >> 6) & 63)).chr(0x80 | ($point & 63))
+                        : chr(0xF0 | ($point >> 18)).chr(0x80 | (($point >> 12) & 63)).chr(0x80 | (($point >> 6) & 63)).chr(0x80 | ($point & 63)));
+                $map[$character] = true;
+            }
+        }
+
+        return $map;
+    }
+
 }

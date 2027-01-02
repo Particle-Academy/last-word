@@ -6,6 +6,7 @@
 
 ### Security
 
+- Text cleaning still removes invisible characters if the pattern engine fails.
 - Reads now honor the archive settings supplied by the app. Very large or
   deeply nested files are refused before they use too much memory. Refusals
   identify the setting and its value. **Consumer action:** raise the named
