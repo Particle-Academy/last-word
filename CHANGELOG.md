@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.26.2] - 2027-01-02
+
+### Security
+
+- Reads now honor the archive settings supplied by the app. Very large or
+  deeply nested files are refused before they use too much memory. Refusals
+  identify the setting and its value. **Consumer action:** raise the named
+  read setting deliberately for trusted files that need a larger budget;
+  the existing defaults are unchanged. Local path reads use `maxArchiveBytes`.
+
 ## [0.26.1] - 2027-01-01
 
 ### Security

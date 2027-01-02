@@ -130,7 +130,7 @@ final class OdtReader
     /** @return array<string, string> */
     private function parts(string $bytes): array
     {
-        $zip = SourceArchive::open($bytes, ['maxPartBytes' => self::MAX_PART_BYTES] + $this->archiveLimits);
+        $zip = SourceArchive::open($bytes, $this->archiveLimits + ['maxPartBytes' => self::MAX_PART_BYTES]);
         $this->sourceKind = OfficeTemplate::kind($zip);
         $parts = [];
         foreach (['content.xml', 'styles.xml', 'meta.xml'] as $name) {

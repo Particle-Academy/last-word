@@ -59,7 +59,7 @@ final class SourceArchive
                 throw new ArchiveRefused('archive_path');
             }
             if ($stat['size'] > $limits['maxArchiveBytes']) {
-                throw new ArchiveRefused('archive_limit');
+                throw ArchiveRefused::overLimit('maxArchiveBytes', $limits['maxArchiveBytes'], $stat['size']);
             }
             $bytes = stream_get_contents($stream, $limits['maxArchiveBytes'] + 1);
             if (! is_string($bytes)) {
@@ -76,7 +76,7 @@ final class SourceArchive
     {
         $limits = self::limits($limits);
         if (strlen($bytes) > $limits['maxArchiveBytes']) {
-            throw new ArchiveRefused('archive_limit');
+            throw ArchiveRefused::overLimit('maxArchiveBytes', $limits['maxArchiveBytes'], strlen($bytes));
         }
         [$records, $comment] = self::index($bytes, $limits);
 
@@ -220,7 +220,7 @@ final class SourceArchive
             throw new ArchiveRefused('archive_unsupported');
         }
         if ($count > $limits['maxEntries']) {
-            throw new ArchiveRefused('archive_limit');
+            throw ArchiveRefused::overLimit('maxEntries', $limits['maxEntries'], $count);
         }
         $at = self::u32($bytes, $end + 16);
         if ($end - $at < $count * 46) {
@@ -255,9 +255,14 @@ final class SourceArchive
             }
             $seen[$name] = true;
             $expanded += $size;
-            if ($size > $limits['maxPartBytes'] || $expanded > $limits['maxExpandedBytes']
-                || $size > max(1, $compressed) * $limits['maxCompressionRatio']) {
-                throw new ArchiveRefused('archive_limit');
+            if ($size > $limits['maxPartBytes']) {
+                throw ArchiveRefused::overLimit('maxPartBytes', $limits['maxPartBytes'], $size);
+            }
+            if ($expanded > $limits['maxExpandedBytes']) {
+                throw ArchiveRefused::overLimit('maxExpandedBytes', $limits['maxExpandedBytes'], $expanded);
+            }
+            if ($size > max(1, $compressed) * $limits['maxCompressionRatio']) {
+                throw ArchiveRefused::overLimit('maxCompressionRatio', $limits['maxCompressionRatio'], (int) ceil($size / max(1, $compressed)));
             }
             if ($method === 0 && $compressed !== $size) {
                 throw new ArchiveRefused('archive_corrupt');

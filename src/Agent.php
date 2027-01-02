@@ -61,7 +61,7 @@ final class Agent
      * A number living in two files with nothing comparing them drifts; that is
      * the same failure the envelope's `kit.json` rule exists to stop.
      */
-    public const VERSION = '0.26.1';
+    public const VERSION = '0.26.2';
 
     /**
      * Validate a document without writing anything. Returns a structured
@@ -347,6 +347,19 @@ final class Agent
         return $limits;
     }
 
+    /** The archive settings already supported by the package readers. */
+    private static function readLimits(array $options): array
+    {
+        $limits = array_filter(array_intersect_key($options, ['maxArchiveBytes' => true, 'maxEntries' => true, 'maxPartBytes' => true, 'maxExpandedBytes' => true, 'maxCompressionRatio' => true]), static fn (mixed $value): bool => $value !== null);
+        foreach ($limits as $name => $value) {
+            if (! is_int($value) || $value < 1) {
+                throw new InvalidArgumentException("The option {$name} must be a whole number, 1 or more.");
+            }
+        }
+
+        return $limits + self::xmlLimits($options);
+    }
+
     /**
      * Parse a document back into the Doc model. Takes the raw bytes or, as a
      * convenience, a filesystem path, and decides the format from the CONTENT:
@@ -380,7 +393,7 @@ final class Agent
      * (250,000,000): the namespace declarations in scope, added up over its elements and
      * attributes. A parser takes long over both.
      *
-     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int, maxModelElements?: int}  $options
+     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int, maxArchiveBytes?: int, maxEntries?: int, maxPartBytes?: int, maxExpandedBytes?: int, maxCompressionRatio?: int, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int, maxModelElements?: int}  $options
      *
      * @throws UnsupportedFormatException for bytes that are not one of those
      *   formats, naming what they are when that is knowable (`xls`, `pptx`, …)
@@ -389,7 +402,7 @@ final class Agent
      * @throws InvalidArgumentException when an option has the wrong type, `maxRepeatedBytes`,
      *   `maxAttributes` or `maxNamespaceLookups` is below 1, or both tracked-change options are true
      * @throws \LastWord\Exceptions\ArchiveRefused for a package past a limit; `limit` says which, for
-     *   `maxAttributes` and `maxNamespaceLookups`
+     *   every configured archive or XML budget
      * @throws \RuntimeException for a file in a supported format that is damaged
      *
      * @return array<string, mixed>
@@ -408,11 +421,11 @@ final class Agent
         if (! is_int($repeated) || $repeated < 1) {
             throw new InvalidArgumentException('The read option maxRepeatedBytes must be a whole number of bytes, 1 or more.');
         }
-        $limits = self::xmlLimits($options);
+        $limits = self::readLimits($options);
         if ($refuse && $preserve) {
             throw new InvalidArgumentException('The read options refuseTrackedChanges and preserveTrackedChanges cannot both be true: one refuses revisions, the other keeps them.');
         }
-        $bytes = self::bytesFrom($bytesOrPath, $options);
+        $bytes = self::bytesFrom($bytesOrPath, $options, $limits['maxArchiveBytes'] ?? null);
 
         return self::withinNesting(self::withoutDanglingLinks(match ($format = Format::detect($bytes)) {
             Format::DOCX => (new DocxReader(refuseTrackedChanges: $refuse, preserveTrackedChanges: $preserve, maxRepeatedBytes: $repeated, archiveLimits: $limits))->read($bytes),
@@ -516,17 +529,17 @@ final class Agent
      * problem. Sniffing happens after this, on CONTENT, never on the extension
      * — an extension is a claim by whoever named the file.
      */
-    private static function bytesFrom(string $bytesOrPath, array $options = []): string
+    private static function bytesFrom(string $bytesOrPath, array $options = [], ?int $maxBytes = null): string
     {
         return \LastWord\Helpers\InputSource::isPath($bytesOrPath, $options)
-            ? \LastWord\Reader\FileInput::read($bytesOrPath)
+            ? \LastWord\Reader\FileInput::read($bytesOrPath, $maxBytes)
             : $bytesOrPath;
     }
 
     /**
      * Alias of {@see read()} for symmetry with {@see toBytes()}; same options.
      *
-     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int, maxModelElements?: int}  $options
+     * @param  array{refuseTrackedChanges?: bool, preserveTrackedChanges?: bool, maxRepeatedBytes?: int, maxArchiveBytes?: int, maxEntries?: int, maxPartBytes?: int, maxExpandedBytes?: int, maxCompressionRatio?: int, maxAttributes?: int, maxNamespaceLookups?: int, maxStructureElements?: int, maxStyles?: int, maxTotalAttributes?: int, maxModelElements?: int}  $options
      * @return array<string, mixed>
      */
     public static function fromBytes(string $bytes, array $options = []): array
