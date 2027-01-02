@@ -404,7 +404,7 @@ final class OfficeTemplate
             $name = $entry['name'];
             if (! array_key_exists($name, $replacements)) {
                 $record = substr($original, $entry['central'], $entry['centralLength']);
-                $central .= substr($record, 0, 42).pack('V', $offsets[$name]).substr($record, 46);
+                $central .= self::relocateCentral($record, $offsets[$name]);
 
                 continue;
             }
@@ -452,4 +452,26 @@ final class OfficeTemplate
 
         return null;
     }
+
+    /** Keep a verified ZIP64 record's offset in its existing 64-bit slot. */
+    private static function relocateCentral(string $record, int $offset): string
+    {
+        $u16 = static fn (int $at): int => unpack('v', substr($record, $at, 2))[1];
+        $u32 = static fn (int $at): int => unpack('V', substr($record, $at, 4))[1];
+        if ($u32(42) !== 0xFFFFFFFF) {
+            return substr_replace($record, pack('V', $offset), 42, 4);
+        }
+        $at = 46 + $u16(28);
+        $end = $at + $u16(30);
+        while ($at < $end) {
+            if ($u16($at) === 1) {
+                $slot = $at + 4 + ($u32(24) === 0xFFFFFFFF ? 8 : 0) + ($u32(20) === 0xFFFFFFFF ? 8 : 0);
+
+                return substr_replace($record, pack('V2', $offset % 4294967296, intdiv($offset, 4294967296)), $slot, 8);
+            }
+            $at += 4 + $u16($at + 2);
+        }
+        throw new \LogicException('Verified ZIP64 offset is missing.');
+    }
+
 }

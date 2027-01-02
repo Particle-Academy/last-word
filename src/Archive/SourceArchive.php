@@ -206,7 +206,8 @@ final class SourceArchive
         $end = null;
         for ($at = $length - 22; $at >= max(0, $length - 65557); $at--) {
             if (substr($bytes, $at, 4) === "PK\x05\x06" && $at + 22 + self::u16($bytes, $at + 20) === $length
-                && self::u32($bytes, $at + 16) + self::u32($bytes, $at + 12) === $at) {
+                && (self::u32($bytes, $at + 16) + self::u32($bytes, $at + 12) === $at
+                    || ($at >= 20 && self::u32($bytes, $at - 20) === 0x07064B50))) {
                 $end = $at;
                 break;
             }
@@ -214,47 +215,64 @@ final class SourceArchive
         if ($end === null) {
             throw new ArchiveRefused('archive_corrupt');
         }
-        $count = self::u16($bytes, $end + 10);
-        if (self::u16($bytes, $end + 4) !== 0 || self::u16($bytes, $end + 6) !== 0
-            || self::u16($bytes, $end + 8) !== $count || $count === 65535) {
-            throw new ArchiveRefused('archive_unsupported');
-        }
+        [$count, $directory, $directoryEnd] = self::directory($bytes, $end);
         if ($count > $limits['maxEntries']) {
             throw ArchiveRefused::overLimit('maxEntries', $limits['maxEntries'], $count);
         }
-        $at = self::u32($bytes, $end + 16);
-        if ($end - $at < $count * 46) {
+        if ($directoryEnd - $directory < $count * 46) {
             throw new ArchiveRefused('archive_corrupt');
         }
         $records = $seen = $regions = [];
         $expanded = 0;
+        $at = $directory;
         for ($i = 0; $i < $count; $i++) {
-            self::bounds($bytes, $at, 46, $end);
+            self::bounds($bytes, $at, 46, $directoryEnd);
             if (self::u32($bytes, $at) !== 0x02014B50) {
                 throw new ArchiveRefused('archive_corrupt');
             }
+            $version = self::u16($bytes, $at + 6);
             $flags = self::u16($bytes, $at + 8);
             $method = self::u16($bytes, $at + 10);
             $crc = self::u32($bytes, $at + 16);
-            $compressed = self::u32($bytes, $at + 20);
-            $size = self::u32($bytes, $at + 24);
             $nameLength = self::u16($bytes, $at + 28);
             $extraLength = self::u16($bytes, $at + 30);
             $commentLength = self::u16($bytes, $at + 32);
-            $local = self::u32($bytes, $at + 42);
             if (($flags & ~0x080E) !== 0 || ! in_array($method, [0, 8], true)
-                || ($method === 0 && ($flags & 6) !== 0) || self::u16($bytes, $at + 34) !== 0
-                || in_array(0xFFFFFFFF, [$compressed, $size, $local], true) || self::u16($bytes, $at + 6) > 20) {
+                || ($method === 0 && ($flags & 6) !== 0) || $version > 45) {
                 throw new ArchiveRefused('archive_unsupported');
             }
-            self::bounds($bytes, $at + 46, $nameLength + $extraLength + $commentLength, $end);
+            self::bounds($bytes, $at + 46, $nameLength + $extraLength + $commentLength, $directoryEnd);
             $name = substr($bytes, $at + 46, $nameLength);
             self::name($name, $flags);
             if (isset($seen[$name])) {
                 throw new ArchiveRefused('archive_duplicate');
             }
             $seen[$name] = true;
+            $central64 = self::extra($bytes, $at + 46 + $nameLength, $extraLength);
+            $values = [self::u32($bytes, $at + 24), self::u32($bytes, $at + 20), self::u32($bytes, $at + 42), self::u16($bytes, $at + 34)];
+            $offset = 0;
+            foreach ($values as $key => $value) {
+                if ($value === ($key === 3 ? 0xFFFF : 0xFFFFFFFF)) {
+                    if ($central64 === null || $version < 45) {
+                        throw new ArchiveRefused('archive_corrupt');
+                    }
+                    $width = $key === 3 ? 4 : 8;
+                    self::bounds($central64, $offset, $width);
+                    $values[$key] = $width === 4 ? self::u32($central64, $offset) : self::u64($central64, $offset);
+                    $offset += $width;
+                }
+            }
+            if ($central64 !== null && $offset !== strlen($central64)) {
+                throw new ArchiveRefused('archive_corrupt');
+            }
+            [$size, $compressed, $local, $disk] = $values;
+            if ($disk !== 0) {
+                throw new ArchiveRefused('archive_unsupported');
+            }
             $expanded += $size;
+            if ($expanded > 9007199254740991) {
+                throw new ArchiveRefused('archive_corrupt');
+            }
             if ($size > $limits['maxPartBytes']) {
                 throw ArchiveRefused::overLimit('maxPartBytes', $limits['maxPartBytes'], $size);
             }
@@ -262,34 +280,51 @@ final class SourceArchive
                 throw ArchiveRefused::overLimit('maxExpandedBytes', $limits['maxExpandedBytes'], $expanded);
             }
             if ($size > max(1, $compressed) * $limits['maxCompressionRatio']) {
-                throw ArchiveRefused::overLimit('maxCompressionRatio', $limits['maxCompressionRatio'], (int) ceil($size / max(1, $compressed)));
+                throw ArchiveRefused::overLimit('maxCompressionRatio', $limits['maxCompressionRatio'], intdiv($size + max(1, $compressed) - 1, max(1, $compressed)));
             }
             if ($method === 0 && $compressed !== $size) {
                 throw new ArchiveRefused('archive_corrupt');
             }
-            self::extra($bytes, $at + 46 + $nameLength, $extraLength);
-            self::bounds($bytes, $local, 30, self::u32($bytes, $end + 16));
-            if (self::u32($bytes, $local) !== 0x04034B50 || self::u16($bytes, $local + 4) !== self::u16($bytes, $at + 6) || self::u16($bytes, $local + 6) !== $flags
-                || self::u16($bytes, $local + 8) !== $method) {
+            self::bounds($bytes, $local, 30, $directory);
+            if (self::u32($bytes, $local) !== 0x04034B50 || self::u16($bytes, $local + 4) !== $version
+                || self::u16($bytes, $local + 6) !== $flags || self::u16($bytes, $local + 8) !== $method) {
                 throw new ArchiveRefused('archive_corrupt');
             }
             $localName = self::u16($bytes, $local + 26);
             $localExtra = self::u16($bytes, $local + 28);
             $start = $local + 30 + $localName + $localExtra;
-            self::bounds($bytes, $local + 30, $localName + $localExtra + $compressed, self::u32($bytes, $end + 16));
+            self::bounds($bytes, $local + 30, $localName + $localExtra + $compressed, $directory);
             if (substr($bytes, $local + 30, $localName) !== $name) {
                 throw new ArchiveRefused('archive_corrupt');
             }
-            self::extra($bytes, $local + 30 + $localName, $localExtra);
-            foreach ([14 => $crc, 18 => $compressed, 22 => $size] as $offset => $expected) {
-                $value = self::u32($bytes, $local + $offset);
-                if ($value !== $expected && ! (($flags & 8) !== 0 && $value === 0)) {
+            $local64 = self::extra($bytes, $local + 30 + $localName, $localExtra);
+            if ($local64 !== null && (strlen($local64) !== 16 || $version < 45)) {
+                throw new ArchiveRefused('archive_corrupt');
+            }
+            $streamed = ($flags & 8) !== 0;
+            foreach ([14 => $crc, 18 => $compressed, 22 => $size] as $field => $expected) {
+                $value = self::u32($bytes, $local + $field);
+                if ($field !== 14 && $value === 0xFFFFFFFF) {
+                    if ($local64 === null) {
+                        throw new ArchiveRefused('archive_corrupt');
+                    }
+                    $value = self::u64($local64, $field === 22 ? 0 : 8);
+                }
+                if ($value !== $expected && ! ($streamed && $value === 0)) {
                     throw new ArchiveRefused('archive_corrupt');
                 }
             }
+            if ($local64 !== null) {
+                foreach ([0 => $size, 8 => $compressed] as $field => $expected) {
+                    $value = self::u64($local64, $field);
+                    if ($value !== $expected && ! ($streamed && $value === 0)) {
+                        throw new ArchiveRefused('archive_corrupt');
+                    }
+                }
+            }
             $finish = $start + $compressed;
-            if (($flags & 8) !== 0) {
-                $finish = self::descriptor($bytes, $finish, self::u32($bytes, $end + 16), $crc, $compressed, $size);
+            if ($streamed) {
+                $finish = self::descriptor($bytes, $finish, $directory, $crc, $compressed, $size, $local64 !== null || $central64 !== null);
             }
             $records[] = ['name' => $name, 'size' => $size, 'crc' => $crc, 'local' => $local, 'finish' => $finish,
                 'central' => $at, 'centralLength' => 46 + $nameLength + $extraLength + $commentLength,
@@ -297,7 +332,7 @@ final class SourceArchive
             $regions[] = [$local, $finish];
             $at += 46 + $nameLength + $extraLength + $commentLength;
         }
-        if ($at !== $end) {
+        if ($at !== $directoryEnd) {
             throw new ArchiveRefused('archive_corrupt');
         }
         usort($regions, static fn ($a, $b): int => $a[0] <=> $b[0]);
@@ -310,6 +345,49 @@ final class SourceArchive
         }
 
         return [$records, substr($bytes, $end + 22, self::u16($bytes, $end + 20))];
+    }
+
+    /** ZIP64 replaces sentinel fields, never a conflicting ordinary value. */
+    private static function directory(string $bytes, int $end): array
+    {
+        $count = self::u16($bytes, $end + 10);
+        $size = self::u32($bytes, $end + 12);
+        $directory = self::u32($bytes, $end + 16);
+        if (self::u16($bytes, $end + 4) !== 0 || self::u16($bytes, $end + 6) !== 0) {
+            throw new ArchiveRefused('archive_unsupported');
+        }
+        if ($end >= 20 && self::u32($bytes, $end - 20) === 0x07064B50) {
+            $locator = $end - 20;
+            if (self::u32($bytes, $locator + 4) !== 0 || self::u32($bytes, $locator + 16) !== 1) {
+                throw new ArchiveRefused('archive_unsupported');
+            }
+            $record = self::u64($bytes, $locator + 8);
+            self::bounds($bytes, $record, 56, $locator);
+            $length = self::u64($bytes, $record + 4);
+            if (self::u32($bytes, $record) !== 0x06064B50 || $length < 44 || $record + 12 + $length !== $locator) {
+                throw new ArchiveRefused('archive_corrupt');
+            }
+            if (self::u16($bytes, $record + 14) > 45 || self::u32($bytes, $record + 16) !== 0 || self::u32($bytes, $record + 20) !== 0) {
+                throw new ArchiveRefused('archive_unsupported');
+            }
+            $actual = [self::u64($bytes, $record + 24), self::u64($bytes, $record + 32), self::u64($bytes, $record + 40), self::u64($bytes, $record + 48)];
+            foreach ([self::u16($bytes, $end + 8), $count, $size, $directory] as $i => $value) {
+                if ($value !== ($i < 2 ? 0xFFFF : 0xFFFFFFFF) && $value !== $actual[$i]) {
+                    throw new ArchiveRefused('archive_corrupt');
+                }
+            }
+            if ($actual[0] !== $actual[1] || $actual[3] + $actual[2] !== $record) {
+                throw new ArchiveRefused('archive_corrupt');
+            }
+
+            return [$actual[1], $actual[3], $record];
+        }
+        if (self::u16($bytes, $end + 8) !== $count || $count === 0xFFFF || $size === 0xFFFFFFFF
+            || $directory === 0xFFFFFFFF || $directory + $size !== $end) {
+            throw new ArchiveRefused('archive_corrupt');
+        }
+
+        return [$count, $directory, $end];
     }
 
     private static function name(string $name, int $flags): void
@@ -334,31 +412,62 @@ final class SourceArchive
         }
     }
 
-    private static function extra(string $bytes, int $start, int $length): void
+    /** The single ZIP64 payload, if present. Other opaque extra fields stay opaque. */
+    private static function extra(string $bytes, int $start, int $length): ?string
     {
         $end = $start + $length;
+        $zip64 = null;
         while ($start < $end) {
             self::bounds($bytes, $start, 4, $end);
             $id = self::u16($bytes, $start);
             $size = self::u16($bytes, $start + 2);
             self::bounds($bytes, $start + 4, $size, $end);
-            if ($id === 1 || $id === 0x9901) {
+            if ($id === 0x9901) {
                 throw new ArchiveRefused('archive_unsupported');
+            }
+            if ($id === 1) {
+                if ($zip64 !== null) {
+                    throw new ArchiveRefused('archive_corrupt');
+                }
+                $zip64 = substr($bytes, $start + 4, $size);
             }
             $start += 4 + $size;
         }
+
+        return $zip64;
     }
 
-    private static function descriptor(string $bytes, int $at, int $end, int $crc, int $compressed, int $size): int
+    private static function descriptor(string $bytes, int $at, int $end, int $crc, int $compressed, int $size, bool $zip64): int
     {
+        $length = $zip64 ? 20 : 12;
         foreach ([0, 4] as $prefix) {
-            if ($at + $prefix + 12 <= $end && ($prefix === 0 || self::u32($bytes, $at) === 0x08074B50)
-                && self::u32($bytes, $at + $prefix) === $crc && self::u32($bytes, $at + $prefix + 4) === $compressed
-                && self::u32($bytes, $at + $prefix + 8) === $size) {
-                return $at + $prefix + 12;
+            if ($at + $prefix + $length <= $end && ($prefix === 0 || self::u32($bytes, $at) === 0x08074B50)
+                && self::u32($bytes, $at + $prefix) === $crc
+                && ($zip64 ? self::same64($bytes, $at + $prefix + 4, $compressed) : self::u32($bytes, $at + $prefix + 4) === $compressed)
+                && ($zip64 ? self::same64($bytes, $at + $prefix + 12, $size) : self::u32($bytes, $at + $prefix + 8) === $size)) {
+                return $at + $prefix + $length;
             }
         }
         throw new ArchiveRefused('archive_corrupt');
+    }
+
+    /** Compare a descriptor candidate without interpreting a signature as a wide size. */
+    private static function same64(string $bytes, int $at, int $value): bool
+    {
+        return self::u32($bytes, $at) === $value % 4294967296
+            && self::u32($bytes, $at + 4) === intdiv($value, 4294967296);
+    }
+
+    /** Never round a wide integer into an apparently small offset or size. */
+    private static function u64(string $bytes, int $at): int
+    {
+        $low = self::u32($bytes, $at);
+        $high = self::u32($bytes, $at + 4);
+        if ($high > 0x1FFFFF) {
+            throw new ArchiveRefused('archive_corrupt');
+        }
+
+        return $low + $high * 4294967296;
     }
 
     private static function bounds(string $bytes, int $at, int $size, ?int $end = null): void

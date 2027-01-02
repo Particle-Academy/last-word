@@ -2,6 +2,9 @@
 
 ## Archive read settings
 
+Small ZIP64 archives from streaming writers are supported. The same configurable
+archive limits apply to their actual sizes; inconsistent metadata is refused.
+
 `read()` and its bytes alias pass these existing archive budgets to the DOCX
 and ODT readers. Defaults and document results are unchanged. Pass the settings
 as read options (Python: keyword arguments):
